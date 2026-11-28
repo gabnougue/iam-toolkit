@@ -37,6 +37,7 @@ English.
 | `Get-PrivilegedUsers.ps1` | Members (direct and nested) of sensitive AD groups |
 | `Get-PasswordNeverExpires.ps1` | Accounts flagged with `PasswordNeverExpires` |
 | `Get-KerberoastableAccounts.ps1` | User accounts carrying an SPN (Kerberoasting exposure), graded by privilege and accepted encryption types |
+| `Get-CorrelatedRisks.ps1` | Reads the four CSVs above (no directory access) and lists the accounts whose findings combine into a compromise path, graded by explicit rules (R1-R10) with their justification - no numeric score |
 
 Each script writes a CSV ready to be reviewed, filtered, or fed into a report.
 
