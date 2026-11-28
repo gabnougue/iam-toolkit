@@ -1,6 +1,6 @@
 # Sample audit results
 
-These CSV files are **not client data**. They were produced by running the toolkit's
+These CSV files are **not client data**. Four were produced by running the toolkit's
 four detection scripts against a reproducible lab domain (`lab.local`) populated by
 [`lab/seed-test-users.ps1`](../../lab/seed-test-users.ps1), which creates 35 users
 across 6 OUs with deliberate IAM misconfigurations. See
@@ -20,6 +20,7 @@ the 2026-11-27 run.
 | `privileged-users.csv` | `Get-PrivilegedUsers.ps1` | 16 |
 | `password-never-expires.csv` | `Get-PasswordNeverExpires.ps1` | 9 |
 | `kerberoastable-accounts.csv` | `Get-KerberoastableAccounts.ps1` | 5 |
+| `correlated-risks.csv` | `Get-CorrelatedRisks.ps1 -TotalEnabledAccounts 32` (reads the four files above) | 17 |
 
 ## Reading these results
 
@@ -51,6 +52,14 @@ reaches the group (`Direct`, or `via` the intermediate groups) and `PathCount`
 counts them. A `PathCount` above 1 means removing one membership does not remove the
 privilege: `svc-sql` holds `Backup Operators` both directly and via
 `GG-Backup-Operators-Team`, and `labadmin` holds `Administrators` by three paths.
+
+`correlated-risks.csv` is derived from the four other files, not from the directory
+(generated on 2026-11-28). It lists one row per account that triggers at least one
+correlation rule, with the rules (`RulesTriggered`) and their justification: 4
+Critical, 4 Medium, 6 Low, 3 Info. No account is graded on inactivity: the
+inactive report covers 100 % of the 32 enabled accounts, so the script treats it
+as non-discriminating (a lab artefact, see `LastLogon` above). The 16 accounts that
+trigger no rule are not listed.
 
 `AdminCount` is populated here because SDProp was forced after seeding. Without that
 step the column is empty for recently added members of protected groups — SDProp runs
