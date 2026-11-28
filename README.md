@@ -37,6 +37,7 @@ English.
 | `Get-PrivilegedUsers.ps1` | Members (direct and nested) of sensitive AD groups |
 | `Get-PasswordNeverExpires.ps1` | Accounts flagged with `PasswordNeverExpires` |
 | `Get-KerberoastableAccounts.ps1` | User accounts carrying an SPN (Kerberoasting exposure), graded by privilege and accepted encryption types |
+| `Get-CorrelatedRisks.ps1` | Reads the four CSVs above (no directory access) and lists the accounts whose findings combine into a compromise path, graded by explicit rules (R1-R10) with their justification - no numeric score |
 
 Each script writes a CSV ready to be reviewed, filtered, or fed into a report.
 
@@ -79,6 +80,12 @@ documents the threat model behind every detection, not just its parameters.
 - Windows Server with the Active Directory PowerShell module (`RSAT-AD-PowerShell`)
 - An account with read access to the directory
 - PowerShell 5.1 or later
+- `Get-CorrelatedRisks.ps1` reads CSVs only: no AD module, runs on Windows
+  PowerShell 5.1 or PowerShell 7 (Windows, macOS, Linux)
+- Tests (`tests/`): Pester 5 or later. Windows PowerShell 5.1 ships Pester 3.4,
+  under which the tests do not run as is; install a current Pester
+  (`Install-Module Pester -Scope CurrentUser -SkipPublisherCheck`) or run them
+  under PowerShell 7
 
 ## Lab environment
 
@@ -98,7 +105,8 @@ a state whose expected output is known in advance.
 
 ```
 iam-toolkit/
-├── scripts/powershell/ # Detection scripts
+├── scripts/powershell/ # Detection scripts + CSV correlation
+├── tests/ # Pester tests (Pester 5+)
 ├── lab/ # Reproducible AD lab + seed script
 ├── docs/ # Audit methodology
 ├── outputs/sample-results/ # Sample CSV output (lab data only, never real)

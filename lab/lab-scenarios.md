@@ -794,7 +794,7 @@ Run from the repository root on the lab DC (or a host with RSAT against `lab.loc
    (`Direct; via Domain Admins; via Enterprise Admins`). The built-in administrator account
    (RID 500: `labadmin` on Azure, `Administrator` on a hypervisor) appears in five
    groups: `Administrators`, `Domain Admins`, `Enterprise Admins`, `Schema Admins`,
-   `Group Policy Creator Owners`. Total ≈ 16 rows.
+   `Group Policy Creator Owners`. Total 16 rows (measured 28-Nov-2026).
 4. **None of the disabled users** (`jsmith`, `rpark`, `wlegacy`) should appear in any
    default-mode report.
 5. **`-IncludeDisabled` positive test**: rerun

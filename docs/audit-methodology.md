@@ -27,6 +27,9 @@ destinataire puisse arbitrer.
 2. **Collecte** — exécution des scripts de détection en lecture seule. Aucune
    modification de l'annuaire n'est effectuée à aucun moment.
 3. **Croisement** — jointure des rapports sur l'identifiant de compte.
+   `Get-CorrelatedRisks.ps1` automatise cette étape par des règles explicites et
+   nommées (R1 à R10, sans score numérique), et n'applique le critère
+   d'inactivité que lorsqu'il discrimine le périmètre.
 4. **Qualification** — application des règles de jugement ci-dessous, puis
    classement par sévérité.
 5. **Rédaction** — findings avec constat, mécanisme de risque, remédiation et
