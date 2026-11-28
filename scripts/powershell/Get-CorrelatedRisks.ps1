@@ -153,7 +153,13 @@
       17 rows, inactivity criterion at 100 %, ignored. Rules the lab does not
       exercise (R3, R4, R9, missing CSV, TotalEnabledAccounts omitted) are covered
       by tests/Get-CorrelatedRisks.Tests.ps1 on synthetic CSVs.
-      VERIFY-ON-FIRST-RUN: not yet run under Windows PowerShell 5.1.
+      VERIFY-ON-FIRST-RUN: not yet run under Windows PowerShell 5.1. The 5.1 check
+      is a plain run, not the Pester suite (5.1 ships Pester 3.4; the tests need
+      Pester 5 or later):
+        .\scripts\powershell\Get-CorrelatedRisks.ps1 -TotalEnabledAccounts 32 -OutputPath .\correlated.csv
+      must list the same 17 rows as under pwsh 7 (4 Critical, 0 High, 4 Medium,
+      6 Low, 3 Info; svc-backup R1; R2) and report the inactivity criterion at
+      100.0 %, ignored.
 #>
 
 [CmdletBinding()]

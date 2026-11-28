@@ -80,6 +80,12 @@ documents the threat model behind every detection, not just its parameters.
 - Windows Server with the Active Directory PowerShell module (`RSAT-AD-PowerShell`)
 - An account with read access to the directory
 - PowerShell 5.1 or later
+- `Get-CorrelatedRisks.ps1` reads CSVs only: no AD module, runs on Windows
+  PowerShell 5.1 or PowerShell 7 (Windows, macOS, Linux)
+- Tests (`tests/`): Pester 5 or later. Windows PowerShell 5.1 ships Pester 3.4,
+  under which the tests do not run as is; install a current Pester
+  (`Install-Module Pester -Scope CurrentUser -SkipPublisherCheck`) or run them
+  under PowerShell 7
 
 ## Lab environment
 
@@ -99,7 +105,8 @@ a state whose expected output is known in advance.
 
 ```
 iam-toolkit/
-├── scripts/powershell/ # Detection scripts
+├── scripts/powershell/ # Detection scripts + CSV correlation
+├── tests/ # Pester tests (Pester 5+)
 ├── lab/ # Reproducible AD lab + seed script
 ├── docs/ # Audit methodology
 ├── outputs/sample-results/ # Sample CSV output (lab data only, never real)

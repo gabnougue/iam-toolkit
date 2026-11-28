@@ -12,7 +12,14 @@
     Run from the repository root:
         Invoke-Pester ./tests/Get-CorrelatedRisks.Tests.ps1 -Output Detailed
 
-    Requires Pester 5 or later. No ActiveDirectory module, no directory access.
+    Requires Pester 5 or later (written against Pester 5 syntax: BeforeAll,
+    Should -Be). Windows PowerShell 5.1 ships Pester 3.4, under which these tests
+    do not run as is - a limit of the bundled test framework, not of the script.
+    On 5.1, either install a current Pester for the user:
+        Install-Module Pester -MinimumVersion 5.0 -Scope CurrentUser -Force -SkipPublisherCheck
+    or validate the script by running it on outputs/sample-results/ with
+    -TotalEnabledAccounts 32 and checking the 17 rows (see the Validation status
+    of the script). No ActiveDirectory module, no directory access.
 #>
 
 BeforeAll {
