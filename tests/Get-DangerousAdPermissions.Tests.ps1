@@ -7,9 +7,10 @@
     its functions are loaded. ACEs are simulated as plain objects - the same shape
     the script builds from the real security descriptors.
 
-    Covered: decoding of the access mask and object GUIDs into rights, GUID
-    translation, filtering of expected trustees by SID (including the
-    replication-only trustees), the default ACE allowlist, the pairing of the two
+    Covered: decoding of the access mask and object GUIDs into rights (including
+    the Self-Membership validated write), GUID translation, filtering of expected
+    trustees by SID (including the replication-only trustees), the default ACE
+    allowlist and its end-of-run report, the pairing of the two
     replication rights (DCSync), the Source = AdminSDHolder detection, owners,
     inherit-only ACEs, sorting, the header-only CSV, and the expected 14 rows of
     the extended lab seed.
@@ -118,9 +119,20 @@ Describe 'Access mask and GUID decoding' {
         Get-Right (New-Ace $OtherSid 0x20 $G.Member) 'DomainRoot'    | Should -BeNullOrEmpty
     }
 
-    It 'ignores WriteProperty on another attribute and validated writes (documented limit)' {
+    It 'ignores WriteProperty and validated writes on another attribute (documented limit)' {
         Get-Right (New-Ace $OtherSid 0x20 $OtherAttr) 'Group' | Should -BeNullOrEmpty
-        Get-Right (New-Ace $OtherSid 0x8 $G.Member) 'Group'   | Should -BeNullOrEmpty
+        Get-Right (New-Ace $OtherSid 0x8 $OtherAttr) 'Group'  | Should -BeNullOrEmpty
+    }
+
+    It 'reports Self-Membership on groups and AdminSDHolder, not on the root' {
+        Get-Right (New-Ace $OtherSid 0x8 $G.Member) 'Group'         | Should -Be @('Self|Self-Membership')
+        Get-Right (New-Ace $OtherSid 0x8 $G.Member) 'AdminSDHolder' | Should -Be @('Self|Self-Membership')
+        Get-Right (New-Ace $OtherSid 0x8 $G.Member) 'DomainRoot'    | Should -BeNullOrEmpty
+    }
+
+    It 'reports Self with no GUID as every validated write, but not inside GenericWrite' {
+        Get-Right (New-Ace $OtherSid 0x8) 'Group'     | Should -Be @('Self|All validated writes (Self-Membership included)')
+        Get-Right (New-Ace $OtherSid 0x20028) 'Group' | Should -Be @('GenericWrite|All properties')
     }
 
     It 'reports all extended rights, and reset password outside groups only' {
@@ -166,6 +178,40 @@ Describe 'Expected trustees and allowlist' {
         $rows = @(Invoke-AclEvaluation -Targets @($dns, $da) -Context (New-Context -Allowlist $allow))
         $rows.Count | Should -Be 1
         $rows[0].TargetName | Should -Be 'Domain Admins'
+    }
+
+    It 'grades Self-Membership on a protected group Critical' {
+        $da = New-Target 'Domain Admins' -SdProp $true -Aces @(New-Ace $OtherSid 0x8 $G.Member)
+        $rows = @(Invoke-AclEvaluation -Targets @($da) -Context (New-Context))
+        $rows.Count | Should -Be 1
+        $rows[0].Severity | Should -Be 'Critical'
+        $rows[0].Right    | Should -Be 'Self'
+        $rows[0].Reason   | Should -Match 'Can add itself to Domain Admins'
+    }
+
+    It 'counts every ACE the allowlist sets aside, with the justification of each entry used' {
+        $allow = @(
+            @{ Trustee = $AoSid; Target = 'DnsAdmins';       Right = 'GenericAll'; Detail = '*'; Justification = 'default on DnsAdmins' }
+            @{ Trustee = $AoSid; Target = 'Cert Publishers'; Right = 'GenericAll'; Detail = '*'; Justification = 'default on Cert Publishers' }
+            @{ Trustee = $AoSid; Target = 'Unused';          Right = 'GenericAll'; Detail = '*'; Justification = 'never matches' }
+        )
+        $ctx = New-Context -Allowlist $allow
+        $ctx.AllowlistHits = @{}
+        $targets = @(
+            (New-Target 'DnsAdmins' -Aces @((New-Ace $AoSid 0xF01FF), (New-Ace $AoSid 0xF01FF -InheritanceFlags 1)))
+            (New-Target 'Cert Publishers' -Aces @(New-Ace $AoSid 0xF01FF))
+        )
+        @(Invoke-AclEvaluation -Targets $targets -Context $ctx).Count | Should -Be 0
+        $lines = @(Format-AllowlistReport -Hits $ctx.AllowlistHits)
+        $lines.Count | Should -Be 3
+        $lines[0] | Should -Be '3 ACE(s) set aside by the allowlist (2 entr(y/ies) used):'
+        ($lines -join "`n") | Should -Match '2 x S-1-5-32-548 GenericAll on DnsAdmins: default on DnsAdmins'
+        ($lines -join "`n") | Should -Match '1 x S-1-5-32-548 GenericAll on Cert Publishers: default on Cert Publishers'
+        ($lines -join "`n") | Should -Not -Match 'never matches'
+    }
+
+    It 'reports zero when the allowlist sets nothing aside' {
+        @(Format-AllowlistReport -Hits @{}) | Should -Be @('0 ACE(s) set aside by the allowlist (0 entr(y/ies) used):')
     }
 
     It 'expands the SID templates' {

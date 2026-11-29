@@ -21,6 +21,8 @@
       - GenericAll, WriteDacl, WriteOwner, GenericWrite;
       - WriteProperty on the member attribute (groups, AdminSDHolder) or with no
         object GUID (= every attribute);
+      - the validated write Self-Membership ("add/remove self as member", groups,
+        AdminSDHolder), or Self with no object GUID (= every validated write);
       - the User-Force-Change-Password extended right (domain root, AdminSDHolder),
         or ExtendedRight with no object GUID (= every extended right);
       - on the domain root: DS-Replication-Get-Changes and
@@ -33,7 +35,9 @@
     replication rights only, also Read-only Domain Controllers (-521) and Enterprise
     Read-only Domain Controllers (-498, forest root domain). Default ACEs of a
     domain that remain after that filter are listed, with a justification, in
-    $DEFAULT_ACE_ALLOWLIST at the top of the script.
+    $DEFAULT_ACE_ALLOWLIST at the top of the script. Nothing is set aside in
+    silence: the end of the run prints how many ACEs the allowlist removed, with
+    one line per entry used and its justification.
 
     Severity:
       - Critical: both replication rights held by the same trustee (DCSync);
@@ -87,6 +91,8 @@
         on the protected objects themselves.
       - WriteProperty on member of a protected group: the trustee adds any account,
         its own included, to the group.
+      - Self-Membership on a protected group: the trustee can add only itself -
+        which is all it takes. Graded Critical, like WriteProperty on member.
       - User-Force-Change-Password: resets a password without knowing it. On
         AdminSDHolder it reaches every protected account; on the domain root it is
         inherited by the user objects below it.
@@ -117,11 +123,21 @@
         BloodHound-class tooling.
       - WriteProperty on attributes other than member is not reported (for
         example msDS-KeyCredentialLink, msDS-AllowedToActOnBehalfOfOtherIdentity),
-        nor validated writes (Self), including "add/remove self as member".
+        nor validated writes other than Self-Membership (for example on
+        servicePrincipalName or dNSHostName).
       - Deny ACEs and OWNER RIGHTS ACEs are not evaluated (see above).
       - SDProp-protected groups are the default set. If dsHeuristics excludes
         Account, Server, Print or Backup Operators from SDProp (dwAdminSDExMask),
         their ACEs are still flagged Source = AdminSDHolder when they match.
+
+    Allowlist reporting:
+      An ACE removed by $DEFAULT_ACE_ALLOWLIST does not appear in the CSV, but it is
+      never removed in silence. The console output ends with the number of ACEs the
+      allowlist set aside, then one line per entry actually used: count, trustee
+      SID, right, target, justification. An entry that matches nothing is not
+      listed - on the baseline run, that is the sign it can be removed. Trustees
+      filtered as expected by SID (Domain Admins, SYSTEM...) are not part of this
+      count: they are the definition of a legitimate trustee, not an exception.
 
     Validation status - written without a DC (29-Nov-2026), never run:
       a) Baseline: run the detector on the lab BEFORE re-running the extended seed.
@@ -318,8 +334,14 @@ function Get-DangerousRight {
         if ($isGenericWrite) {
             $out.Add(@{ Right = 'GenericWrite'; Detail = 'All properties'; Replication = $null })
         }
-        elseif ($mask -band $ADS_RIGHT_DS_WRITE_PROP) {
-            $out.Add(@{ Right = 'WriteProperty'; Detail = 'All properties'; Replication = $null })
+        else {
+            if ($mask -band $ADS_RIGHT_DS_WRITE_PROP) {
+                $out.Add(@{ Right = 'WriteProperty'; Detail = 'All properties'; Replication = $null })
+            }
+            # Self with no GUID = every validated write, Self-Membership included.
+            if (($mask -band $ADS_RIGHT_DS_SELF) -and $TargetKind -ne 'DomainRoot') {
+                $out.Add(@{ Right = 'Self'; Detail = 'All validated writes (Self-Membership included)'; Replication = $null })
+            }
         }
         if ($mask -band $ADS_RIGHT_DS_CONTROL_ACCESS) {
             $out.Add(@{ Right = 'ExtendedRight'; Detail = 'All extended rights'; Replication = $null })
@@ -328,6 +350,12 @@ function Get-DangerousRight {
     else {
         if (($mask -band $ADS_RIGHT_DS_WRITE_PROP) -and $ot -eq $Guids.Member -and $TargetKind -ne 'DomainRoot') {
             $out.Add(@{ Right = 'WriteProperty'; Detail = (Get-GuidName $ot $GuidNames); Replication = $null })
+        }
+        # Validated write Self-Membership: its rightsGuid is the schemaIDGUID of
+        # member, so the same constant identifies it. The trustee can add itself
+        # (only itself) to the group - enough to become Domain Admin.
+        if (($mask -band $ADS_RIGHT_DS_SELF) -and $ot -eq $Guids.Member -and $TargetKind -ne 'DomainRoot') {
+            $out.Add(@{ Right = 'Self'; Detail = 'Self-Membership'; Replication = $null })
         }
         if ($mask -band $ADS_RIGHT_DS_CONTROL_ACCESS) {
             if ($ot -eq $Guids.ResetPassword -and $TargetKind -ne 'Group') {
@@ -364,16 +392,43 @@ function Get-ReplicationCoverage {
     return $r
 }
 
+function Get-AllowlistKey {
+    param($Entry)
+    '{0}|{1}|{2}|{3}' -f $Entry.Trustee, $Entry.Target, $Entry.Right, $Entry.Detail
+}
+
 function Test-Allowlisted {
-    param([string]$Sid, [string]$TargetName, [string]$Right, [string]$Detail, [object[]]$Allowlist)
+    <#
+        True when an allowlist entry matches. Never silent: when -Hits is given,
+        the use of the entry is counted there (key -> @{ Entry; Count }), so the
+        run can report every ACE it set aside and why.
+    #>
+    param([string]$Sid, [string]$TargetName, [string]$Right, [string]$Detail, [object[]]$Allowlist, [hashtable]$Hits)
     foreach ($e in $Allowlist) {
         if ($e.Trustee -ne $Sid) { continue }
         if ($e.Target -ne '*' -and $e.Target -ne $TargetName) { continue }
         if ($e.Right -ne $Right) { continue }
         if ($e.Detail -ne '*' -and $e.Detail -ne $Detail) { continue }
+        if ($null -ne $Hits) {
+            $k = Get-AllowlistKey $e
+            if (-not $Hits.ContainsKey($k)) { $Hits[$k] = @{ Entry = $e; Count = 0 } }
+            $Hits[$k].Count++
+        }
         return $true
     }
     return $false
+}
+
+function Format-AllowlistReport {
+    # One line per allowlist entry actually used, with its justification.
+    param([hashtable]$Hits)
+    $total = 0
+    foreach ($h in $Hits.Values) { $total += $h.Count }
+    '{0} ACE(s) set aside by the allowlist ({1} entr(y/ies) used):' -f $total, $Hits.Count
+    foreach ($k in ($Hits.Keys | Sort-Object)) {
+        $h = $Hits[$k]
+        '  - {0} x {1} {2} on {3}: {4}' -f $h.Count, $h.Entry.Trustee, $h.Entry.Right, $h.Entry.Target, $h.Entry.Justification
+    }
 }
 
 function Get-FindingReason {
@@ -399,6 +454,9 @@ function Get-FindingReason {
             }
             return "Can add any account to $t."
         }
+        'Self' {
+            return "Can add itself to $t (validated write Self-Membership), then use the group's rights."
+        }
         'ExtendedRight' {
             if ($Detail -eq 'All extended rights') {
                 if ($TargetKind -eq 'DomainRoot')    { return 'All extended rights on the domain root include both replication rights (DCSync).' }
@@ -420,8 +478,9 @@ function Invoke-AclEvaluation {
         Targets: objects @{ Name; DN; Kind ('DomainRoot'/'AdminSDHolder'/'Group');
           SdProp (bool); OwnerSid; Aces }.
         Context: @{ ExpectedSids; ReplicationSids (HashSet[string]);
-          Allowlist; Guids (lower-case guid strings: Member, ResetPassword,
-          GetChanges, GetChangesAll); GuidNames (guid -> name);
+          Allowlist; AllowlistHits (hashtable, filled with every allowlist entry
+          used and its count - optional); Guids (lower-case guid strings: Member,
+          ResetPassword, GetChanges, GetChangesAll); GuidNames (guid -> name);
           ResolveTrustee (scriptblock: sid -> @{ Name; Type }) }
     #>
     param([object[]]$Targets, [hashtable]$Context)
@@ -451,7 +510,7 @@ function Invoke-AclEvaluation {
                 $expected = $Context.ExpectedSids.Contains($ace.Sid) -or
                             ($f.Replication -and $Context.ReplicationSids.Contains($ace.Sid))
                 if ($expected) { continue }
-                if (Test-Allowlisted -Sid $ace.Sid -TargetName $target.Name -Right $f.Right -Detail $f.Detail -Allowlist $Context.Allowlist) { continue }
+                if (Test-Allowlisted -Sid $ace.Sid -TargetName $target.Name -Right $f.Right -Detail $f.Detail -Allowlist $Context.Allowlist -Hits $Context.AllowlistHits) { continue }
 
                 $detail = $f.Detail
                 $reason = Get-FindingReason -TargetKind $target.Kind -TargetName $target.Name -Right $f.Right -Detail $f.Detail
@@ -503,7 +562,7 @@ function Invoke-AclEvaluation {
 
         # Owner
         if ($target.OwnerSid -and -not $Context.ExpectedSids.Contains($target.OwnerSid) -and
-            -not (Test-Allowlisted -Sid $target.OwnerSid -TargetName $target.Name -Right 'Owner' -Detail 'Object owner' -Allowlist $Context.Allowlist)) {
+            -not (Test-Allowlisted -Sid $target.OwnerSid -TargetName $target.Name -Right 'Owner' -Detail 'Object owner' -Allowlist $Context.Allowlist -Hits $Context.AllowlistHits)) {
             $trustee = & $Context.ResolveTrustee $target.OwnerSid
             $rows.Add([PSCustomObject]@{
                 Severity    = 'Critical'
@@ -755,6 +814,7 @@ function Invoke-Main {
         ExpectedSids    = $expectedSids
         ReplicationSids = $replicationSids
         Allowlist       = @($allowlist)
+        AllowlistHits   = @{}
         Guids           = $guids
         GuidNames       = $guidNames
         ResolveTrustee  = $resolve
@@ -775,6 +835,8 @@ function Invoke-Main {
     else {
         Write-Host ("No dangerous permission found on {0} audited object(s). Header-only report written to: {1}" -f $targets.Count, $OutputPath)
     }
+    # Never set aside in silence: what the allowlist removed, and why.
+    foreach ($line in (Format-AllowlistReport -Hits $context.AllowlistHits)) { Write-Host $line }
     $sorted
 }
 
