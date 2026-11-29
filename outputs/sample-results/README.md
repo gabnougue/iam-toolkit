@@ -82,7 +82,11 @@ rules (`RulesTriggered`) and their justification: 4 Critical, 0 High, 4 Medium, 
 Low, 3 Info. No account is graded on inactivity: the inactive report covers 35 of
 the 36 enabled user accounts of the domain (97.2 %, above the 80 % threshold), so the
 script treats it as non-discriminating (a lab artefact, see `LastLogon` above). The
-19 accounts that trigger no rule are not listed.
+36 are the 35 enabled seeded accounts (38 seeded, 3 created disabled: `jsmith`,
+`rpark`, `wlegacy`) - exactly the 35 rows of `inactive-users.csv` - plus `labadmin`,
+the built-in RID 500 account renamed at VM creation (Azure forbids `Administrator`),
+which has logged on and is therefore not inactive. The 19 accounts that trigger no
+rule are not listed.
 
 `AdminCount` is populated here because SDProp was forced after seeding. Without that
 step the column is empty for recently added members of protected groups — SDProp runs
