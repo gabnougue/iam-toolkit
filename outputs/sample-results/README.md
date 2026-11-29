@@ -1,26 +1,37 @@
 # Sample audit results
 
-These CSV files are **not client data**. Four were produced by running the toolkit's
-four detection scripts against a reproducible lab domain (`lab.local`) populated by
-[`lab/seed-test-users.ps1`](../../lab/seed-test-users.ps1), which creates 35 users
-across 6 OUs with deliberate IAM misconfigurations. See
+These CSV files are **not client data**. Five were produced by running the toolkit's
+five detection scripts against a reproducible lab domain (`lab.local`) populated by
+[`lab/seed-test-users.ps1`](../../lab/seed-test-users.ps1), which creates 38 users
+(35 of them enabled) across 6 OUs with deliberate IAM misconfigurations, and writes
+four ACEs that grant three of them Domain Admin-equivalent rights without any group
+membership. The sixth, `correlated-risks.csv`, is derived from four of them. See
 [`lab/lab-scenarios.md`](../../lab/lab-scenarios.md) for the full catalogue of seeded
 misconfigurations and the threat model behind each one.
 
-Generated on 2026-11-27 against a single-DC Windows Server 2022 forest,
-domain functional level 2016 (the lab rebuilt on Azure for Students from
-[`lab/lab-setup.md`](../../lab/lab-setup.md)). `privileged-users.csv` was
-regenerated on 2026-11-28 on the same lab, after the script gained the
-`MembershipPaths` and `PathCount` columns; its 16 rows are otherwise identical to
-the 2026-11-27 run.
+Generated on 2026-11-29 against a single-DC Windows Server 2022 forest, domain
+functional level 2016 (the lab rebuilt on Azure for Students from
+[`lab/lab-setup.md`](../../lab/lab-setup.md)), after the seed's ACL extension and
+a forced SDProp run.
 
 | File | Script | Rows |
 |---|---|---|
-| `inactive-users.csv` | `Get-InactiveUsers.ps1 -IncludeNewlyCreated` | 32 |
+| `inactive-users.csv` | `Get-InactiveUsers.ps1 -IncludeNewlyCreated` | 35 |
 | `privileged-users.csv` | `Get-PrivilegedUsers.ps1` | 16 |
 | `password-never-expires.csv` | `Get-PasswordNeverExpires.ps1` | 9 |
 | `kerberoastable-accounts.csv` | `Get-KerberoastableAccounts.ps1` | 5 |
-| `correlated-risks.csv` | `Get-CorrelatedRisks.ps1 -TotalEnabledAccounts 32` (reads the four files above) | 17 |
+| `dangerous-ad-permissions.csv` | `Get-DangerousAdPermissions.ps1` | 14 |
+| `correlated-risks.csv` | `Get-CorrelatedRisks.ps1 -TotalEnabledAccounts 36` (reads the first four files) | 17 |
+
+`privileged-users.csv` and `correlated-risks.csv` were regenerated on 2026-11-29 and
+are identical to the 2026-11-28 run. That is a result in itself: the extended seed
+(`svc-sync`, `svc-dirsync`, `hd-legacy`) adds no group member and triggers no
+correlation rule, so its findings are visible only through
+`Get-DangerousAdPermissions.ps1`. It illustrates the limit already written in
+`Get-CorrelatedRisks.ps1`: `PrivilegeLevel None` means none of the audited groups,
+not harmless. Compared with 2026-11-27, `inactive-users.csv` gains the three new
+accounts, and `PasswordAge` reads 2 instead of 0 in the PNE and Kerberoastable files
+(two days since the seed).
 
 ## Reading these results
 
@@ -32,7 +43,7 @@ logon history — they are genuinely never-authenticated rather than aged. The i
 inactivity of each account is documented in its `Description` attribute and in the
 seed plan.
 
-`PasswordAge` is uniform across all accounts for the same reason: `pwdLastSet` accepts
+`PasswordAge` is uniform across the accounts of one seed run for the same reason: `pwdLastSet` accepts
 only `0` and `-1`, so password age cannot be backdated either. The column is
 meaningful against a real directory but not demonstrable in this lab.
 
@@ -53,13 +64,25 @@ counts them. A `PathCount` above 1 means removing one membership does not remove
 privilege: `svc-sql` holds `Backup Operators` both directly and via
 `GG-Backup-Operators-Team`, and `labadmin` holds `Administrators` by three paths.
 
-`correlated-risks.csv` is derived from the four other files, not from the directory
-(generated on 2026-11-28). It lists one row per account that triggers at least one
-correlation rule, with the rules (`RulesTriggered`) and their justification: 4
-Critical, 4 Medium, 6 Low, 3 Info. No account is graded on inactivity: the
-inactive report covers 100 % of the 32 enabled accounts, so the script treats it
-as non-discriminating (a lab artefact, see `LastLogon` above). The 16 accounts that
-trigger no rule are not listed.
+`dangerous-ad-permissions.csv` lists dangerous rights granted by the DACL or the
+owner of the domain root, AdminSDHolder and the 13 audited groups: 13 Critical, 1
+Medium. `svc-sync` holds both replication rights on the domain root (DCSync, 2
+rows); `svc-dirsync` holds only `DS-Replication-Get-Changes` (Medium); `hd-legacy`
+holds `WriteDacl` on AdminSDHolder (`Source = Direct`) and, copied there by SDProp,
+on the 10 protected groups among the 13 (`Source = AdminSDHolder`). The baseline run
+before the seed's ACL extension returned 0 rows; on both runs the console reported 3
+default ACEs set aside by the allowlist (Account Operators full control on the three
+unprotected groups) - those ACEs are not in the CSV. Only the replication rights and
+`WriteDacl` are exercised by this lab.
+
+`correlated-risks.csv` is derived from the inactive, privileged, PNE and
+Kerberoastable files, not from the directory; it does not read the ACL report. It
+lists one row per account that triggers at least one correlation rule, with the
+rules (`RulesTriggered`) and their justification: 4 Critical, 0 High, 4 Medium, 6
+Low, 3 Info. No account is graded on inactivity: the inactive report covers 35 of
+the 36 enabled user accounts of the domain (97.2 %, above the 80 % threshold), so the
+script treats it as non-discriminating (a lab artefact, see `LastLogon` above). The
+19 accounts that trigger no rule are not listed.
 
 `AdminCount` is populated here because SDProp was forced after seeding. Without that
 step the column is empty for recently added members of protected groups — SDProp runs

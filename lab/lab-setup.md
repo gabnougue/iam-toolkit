@@ -377,12 +377,14 @@ mkdir .\outputs -Force
 
 **ACL baseline.** `Get-DangerousAdPermissions.ps1` filters expected trustees by SID and
 keeps the remaining default ACEs of a domain in an allowlist at the top of the script.
-That allowlist was written from the default security descriptors, not measured. Run
-the detector once on a domain that does not carry the seed's ACL fixtures yet - a
+Run the detector once on a domain that does not carry the seed's ACL fixtures yet - a
 fresh domain before its first seed, or an existing lab before re-running the extended
 seed. Every row of `dangerous-acl-baseline.csv` is either a default ACE (add it to the
-allowlist with its justification) or a real problem. Target: 0 rows. (Expected, not
-yet measured.)
+allowlist with its justification) or a real problem. Target: 0 rows. Measured on
+29 November 2026 (Windows Server 2022): 0 rows on 15 audited objects, and the console
+reports 3 ACEs set aside by the allowlist, 3 entries used (Account Operators full
+control on DnsAdmins, Cert Publishers and Group Policy Creator Owners). On another
+Windows Server version, re-run the baseline: its defaults may differ.
 
 Windows Server 2022, the version this guide recommends, does not ship winget. On
 Windows Server 2025, which does, `winget install --id Git.Git -e --source winget`
@@ -393,13 +395,15 @@ be backdated via LDAP (this is expected; see the seed's `.NOTES`), then a summar
 block showing `UsersCreated = 38`, `OUsCreated = 6` (or `OUsExisting = 6` if you
 pre-created them in Step 7), `GroupsCreated = 5`, `MembershipsAdded = 15`,
 `AclUpdated = 4`, and zero warnings. (Measured 27 November 2026 with the seed before
-its ACL extension: `UsersCreated = 35`. The 38 and `AclUpdated = 4` are expected, not
-yet measured. On a lab already seeded with the 35-user version, the extended seed
-reports `UsersCreated = 3` and `AclUpdated = 4`.)
+its ACL extension: `UsersCreated = 35`. On a lab already seeded with the 35-user
+version, the extended seed reports `UsersCreated = 3` and `AclUpdated = 4` - measured
+29 November 2026; the owners of the domain root and of AdminSDHolder are unchanged,
+and their ACE counts go from 53 to 56 and from 23 to 24. A fresh domain should report
+`UsersCreated = 38`; that path has not been run since the ACL extension.)
 
 Re-run the script to verify idempotency. On the second run, the counters should
 report `Existing` / `Unchanged`, `UsersUpdated = 0`, `KerberosConfigUpdated = 0` and
-`AclUpdated = 0` / `AclUnchanged = 4` (the ACL counters: expected, not yet measured).
+`AclUpdated = 0` / `AclUnchanged = 4` (the ACL counters: measured 29 November 2026).
 The seed reads `ptaylor`'s change-password-at-next-logon flag back from `pwdLastSet`
 and no longer re-applies it. (Measured on 28 November 2026: `UsersUpdated = 0`. The
 27 November 2026 run, before this change, reported `UsersUpdated = 1` for `ptaylor`.)
@@ -435,7 +439,9 @@ Get-ADUser -Filter "MemberOf -like '*Domain Admins*'" -Properties adminCount |
 
 Every direct DA member should now show `adminCount = 1`.
 
-And the AdminSDHolder ACE should now be on Domain Admins (expected, not yet measured):
+And the AdminSDHolder ACE should now be on Domain Admins. Measured 29 November 2026
+through `Get-DangerousAdPermissions.ps1`: the `hd-legacy` `WriteDacl` ACE is on all 10
+SDProp-protected audited groups, `IsInherited = False`. The direct check on one group:
 
 ```powershell
 $sid = (Get-ADUser hd-legacy).SID
@@ -468,21 +474,29 @@ mkdir C:\iam-toolkit\outputs -Force
 .\scripts\powershell\Get-KerberoastableAccounts.ps1 -OutputPath .\outputs\kerberoastable.csv
 .\scripts\powershell\Get-DangerousAdPermissions.ps1   -OutputPath .\outputs\dangerous-acl.csv
 
-# Sanity checks - the first four counts measured on the rebuilt lab, 27 November 2026,
-# before the seed's ACL extension.
-(Import-Csv .\outputs\inactive.csv).Count         # expect 32 — every enabled account. See NOTE below.
+# Sanity checks - measured on the rebuilt lab, 29 November 2026, with the extended
+# seed (38 seeded users, 35 of them enabled).
+(Import-Csv .\outputs\inactive.csv).Count         # expect 35 — every enabled seeded account. See NOTE below.
 (Import-Csv .\outputs\privileged.csv).Count       # expect 16
 (Import-Csv .\outputs\pne.csv).Count              # expect 9
 (Import-Csv .\outputs\kerberoastable.csv).Count   # expect 5 - svc-backup Critical once SDProp has run (Step 10)
-(Import-Csv .\outputs\dangerous-acl.csv).Count    # expect 14 after the extended seed and SDProp (expected, not yet measured)
+(Import-Csv .\outputs\dangerous-acl.csv).Count    # expect 14 - 13 Critical, 1 Medium, once SDProp has run (Step 10)
 ```
 
-With the extended seed, `inactive.csv` gains `svc-sync`, `svc-dirsync` and `hd-legacy`:
-35 rows instead of 32 (expected, not yet measured). The other three counts do not
-change - the three accounts are members of no group, have no SPN and no
-`PasswordNeverExpires`, which is the point of Scenario 16.
+Compared with the 27 November 2026 run (35-user seed), `inactive.csv` gains
+`svc-sync`, `svc-dirsync` and `hd-legacy`: 35 rows instead of 32. The privileged,
+PNE and Kerberoastable counts do not change - the three accounts are members of no
+group, have no SPN and no `PasswordNeverExpires`, which is the point of Scenario 16.
+`Get-CorrelatedRisks.ps1` does not see them either (it does not read the ACL report):
+its 17 rows are unchanged.
 
-**NOTE on `inactive.csv = 32`.** Because `lastLogonTimestamp` cannot be backdated via
+Run `Get-InactiveUsers.ps1` **with** `-IncludeNewlyCreated`. Without it every seeded
+account is excluded as too young, the script finds 0 accounts and, like the other
+three historical detectors, writes no file - `Get-CorrelatedRisks.ps1` then reports
+the inactivity input as Unknown, exactly as if the script had not been run
+(observed 29 November 2026).
+
+**NOTE on `inactive.csv = 35`.** Because `lastLogonTimestamp` cannot be backdated via
 LDAP (it is owned by the SAM) and every seeded account has `whenCreated = today`, the
 inactivity column matches the entire enabled surface in the lab. This is a symptom of
 a non-discriminating criterion, not of a dormant estate — see the calibration note in

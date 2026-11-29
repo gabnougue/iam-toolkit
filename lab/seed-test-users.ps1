@@ -421,10 +421,11 @@ function Set-LabAce {
             $sid, $Rights, [System.Security.AccessControl.AccessControlType]::Allow, $ObjectType,
             [System.DirectoryServices.ActiveDirectorySecurityInheritance]::None)
         $sd.AddAccessRule($rule)
-        # VERIFY-ON-FIRST-RUN: DACL written back with Set-ADObject -Replace on
-        # nTSecurityDescriptor (no AD: drive dependency). Confirm the write succeeds
-        # on the domain root and on AdminSDHolder, that the owner and the other ACEs
-        # are untouched, and that a second run reports AclUpdated = 0.
+        # DACL written back with Set-ADObject -Replace on nTSecurityDescriptor (no
+        # AD: drive dependency). Measured on lab.local, 29-Nov-2026: the write
+        # succeeds on the domain root and on AdminSDHolder (AclUpdated = 4), owners
+        # unchanged, ACE count 53 -> 56 on the root and 23 -> 24 on AdminSDHolder;
+        # second run AclUpdated = 0, AclUnchanged = 4.
         Set-ADObject -Identity $TargetDN -Replace @{ nTSecurityDescriptor = $sd } -ErrorAction Stop
         $script:summary.AclUpdated++
     }

@@ -61,7 +61,7 @@
     signals, and the limits of the correlation.
 
 .EXAMPLE
-    .\Get-CorrelatedRisks.ps1 -TotalEnabledAccounts 32 -OutputPath .\correlated.csv
+    .\Get-CorrelatedRisks.ps1 -TotalEnabledAccounts 36 -OutputPath .\correlated.csv
 
     Correlates the lab sample results in outputs/sample-results/.
 
@@ -155,6 +155,11 @@
       4 Medium, 6 Low, 3 Info), svc-backup R1; R2 with ReportCount 4, inactivity
       criterion at 100.0 % and ignored, 16 accounts with no rule not listed,
       Markdown summary written.
+      Re-run on lab.local, 29-Nov-2026, on the sample results regenerated after the
+      seed's ACL extension, with -TotalEnabledAccounts 36: the same 17 rows and
+      severities, inactivity criterion at 97.2 % (35 / 36) and ignored, 19 accounts
+      with no rule not listed (the three ACL fixture accounts among them: this
+      script does not read the ACL report).
       Not exercised by the lab, covered only by tests/Get-CorrelatedRisks.Tests.ps1
       on synthetic CSVs (Pester 5 or later, run under pwsh 7): R3 (discriminating
       inactivity), R4, R9 (adminCount orphan), a missing input CSV, and

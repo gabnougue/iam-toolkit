@@ -152,20 +152,31 @@
       Export-FindingCsv for that reason; pwsh 7 tolerates it, so the tests on macOS
       could not see it.
 
-    Validation status - written without a DC (29-Nov-2026), never run:
-      a) Baseline: run the detector on the lab BEFORE re-running the extended seed.
-         Every remaining row is either a default ACE - to be added to
-         $DEFAULT_ACE_ALLOWLIST with its justification - or a real problem. Target:
-         0 rows.
-      b) Run the extended seed, force SDProp (lab-setup.md, Step 10), run the
-         detector: expected 14 rows -
-           svc-sync     domain root    2 rows, Critical (DCSync)
-           svc-dirsync  domain root    1 row,  Medium (Get-Changes alone)
-           hd-legacy    AdminSDHolder  1 row,  Critical, Source Direct
-           hd-legacy    each of the 10 SDProp-protected audited groups,
-                                       10 rows, Critical, Source AdminSDHolder
-      c) Second seed run: AclUpdated = 0.
-      Lines tagged VERIFY-ON-FIRST-RUN must be checked on that run.
+    Validation status - validated on lab.local (Windows Server 2022, Windows
+    PowerShell 5.1), 29-Nov-2026:
+      a) Baseline, before the extended seed: 0 rows on 15 audited objects (domain
+         root, AdminSDHolder, the 13 groups); 3 ACEs set aside by the allowlist, 3
+         entries used (Account Operators GenericAll on DnsAdmins, Cert Publishers,
+         Group Policy Creator Owners). An earlier attempt failed writing the empty
+         CSV (see Collections above); fixed before the measured run.
+      b) Extended seed, SDProp forced (lab-setup.md, Step 10), detector: 14 rows,
+         13 Critical and 1 Medium, same allowlist report -
+           svc-sync     domain root    2 rows, Critical (DCSync), Direct
+           svc-dirsync  domain root    1 row,  Medium (Get-Changes alone), Direct
+           hd-legacy    AdminSDHolder  1 row,  Critical WriteDacl, Direct
+           hd-legacy    the 10 SDProp-protected audited groups: 10 rows,
+                        Critical WriteDacl, Source AdminSDHolder, IsInherited False
+         No row on DnsAdmins, Cert Publishers or Group Policy Creator Owners, which
+         SDProp does not protect.
+      c) Seed: first run AclUpdated = 4, second run AclUpdated = 0 and
+         AclUnchanged = 4.
+      Exercised on the lab as reported rows: ExtendedRight (the two replication
+      rights) and WriteDacl only. Owner, GenericAll, GenericWrite, WriteOwner,
+      WriteProperty on member, Self-Membership and Self with no GUID, reset
+      password and inherit-only ACEs on the root are covered by the Pester unit
+      tests only. GenericAll decoding ran on the lab only through the 3 allowlisted
+      defaults, never as a reported row. Also not exercised: the child-domain path
+      (single-domain lab) and a localised DnsAdmins name.
 
     Requires the ActiveDirectory PowerShell module (RSAT-AD-PowerShell) and read
     access to the directory, the configuration and the schema partitions. Reading
@@ -255,11 +266,12 @@ $EXPECTED_REPLICATION_TRUSTEES = @(
 
 # Default ACEs of a domain that the rules would flag although they are expected.
 # One entry = trustee SID + target + right (+ RightDetail, '*' = any) + why.
-# VERIFY-ON-FIRST-RUN: this list is a best guess from the default security
-# descriptors, NOT a measurement. Validation step a) (baseline run before the
-# extended seed) decides: every remaining row is either added here with its
-# justification, or reported as a real problem. Entries that match nothing on the
-# baseline are removed.
+# Measured on lab.local (Windows Server 2022), 29-Nov-2026: baseline 0 rows on 15
+# audited objects, each of the 3 entries below set aside exactly 1 ACE. Defaults
+# can differ on another OS version or on a domain upgraded from an older
+# functional level: re-run the baseline there. Every remaining row is either added
+# here with its justification or reported as a real problem; an entry that
+# matches nothing on a baseline is removed.
 $DEFAULT_ACE_ALLOWLIST = @(
     @{ Trustee = 'S-1-5-32-548'; Target = 'DnsAdmins'; Right = 'GenericAll'; Detail = '*'
        Justification = 'Schema defaultSecurityDescriptor of the group class grants Account Operators full control of every group SDProp does not protect. Account Operators membership is itself audited (Get-PrivilegedUsers; Operator tier in Get-CorrelatedRisks).' }
@@ -540,8 +552,8 @@ function Invoke-AclEvaluation {
                 $reason = Get-FindingReason -TargetKind $target.Kind -TargetName $target.Name -Right $f.Right -Detail $f.Detail
                 $ioType = ConvertTo-GuidKey $ace.InheritedObjectType
                 if ($inheritOnly) {
-                    # VERIFY-ON-FIRST-RUN: inherit-only ACEs on the root are reported
-                    # with the class they target; check the wording on real defaults.
+                    # Not exercised on the lab (29-Nov-2026): no inherit-only ACE
+                    # reached the report. The wording is covered by the unit tests only.
                     $scope = if ($ioType -ne $EMPTY_GUID) { 'descendant {0} objects only' -f (Get-GuidName $ioType $Context.GuidNames) } else { 'descendant objects only' }
                     $detail = '{0} ({1})' -f $detail, $scope
                     $reason = '{0} Inherit-only ACE: applies to {1}, not to the root itself.' -f $reason, $scope
@@ -713,7 +725,7 @@ function Invoke-Main {
     $rootParams = $adParams
     $rootDomainSid = $domainSid
     if ($forest.RootDomain -ne $domain.DNSRoot) {
-        # VERIFY-ON-FIRST-RUN: child-domain path never run (the lab is a single domain).
+        # Not exercised on the lab: lab.local is a single-domain forest.
         $rootParams = @{ Server = $forest.RootDomain }
         try { $rootDomainSid = (Get-ADDomain -Identity $forest.RootDomain @rootParams).DomainSID.Value }
         catch { Write-Warning "Forest root domain '$($forest.RootDomain)' unreachable: forest-scope groups skipped, Enterprise Admins SID unknown. $($_.Exception.Message)"; $rootDomainSid = $null }
@@ -722,14 +734,16 @@ function Invoke-Main {
     # --- GUID translation, read from the directory ------------------------------
     $guidNames = @{}
     try {
-        # VERIFY-ON-FIRST-RUN: rightsGuid is a string attribute (no braces).
+        # rightsGuid is a string attribute (no braces). Measured on lab.local,
+        # 29-Nov-2026: the replication rights resolved to their directory names.
         $rights = Get-ADObject -SearchBase ("CN=Extended-Rights,{0}" -f $rootDse.configurationNamingContext) `
             -LDAPFilter '(objectClass=controlAccessRight)' -Properties name, rightsGuid @adParams
         foreach ($r in $rights) { if ($r.rightsGuid) { $guidNames[(ConvertTo-GuidKey $r.rightsGuid)] = [string]$r.name } }
     }
     catch { Write-Warning "Extended rights unreadable, falling back to the built-in names: $($_.Exception.Message)" }
     try {
-        # VERIFY-ON-FIRST-RUN: schemaIDGUID comes back as byte[]; a few thousand objects.
+        # schemaIDGUID comes back as byte[]; a few thousand objects. Measured on
+        # lab.local, 29-Nov-2026: read without error, member GUID resolved.
         $schema = Get-ADObject -SearchBase $rootDse.schemaNamingContext -LDAPFilter '(schemaIDGUID=*)' `
             -Properties lDAPDisplayName, schemaIDGUID @adParams
         foreach ($s in $schema) {
@@ -797,8 +811,9 @@ function Invoke-Main {
                 $groupDn = (Get-ADGroup -Identity ('{0}-{1}' -f $domainSid, $g.Rid) @params).DistinguishedName
             }
             else {
-                # VERIFY-ON-FIRST-RUN: DnsAdmins is looked up by sAMAccountName (no
-                # well-known RID); confirm the name is not localised.
+                # DnsAdmins is looked up by sAMAccountName (no well-known RID).
+                # Measured on lab.local (English DC), 29-Nov-2026: found, 15 audited
+                # objects. A localised DC is not tested.
                 $found = @(Get-ADGroup -Filter ("sAMAccountName -eq '{0}'" -f $g.SamAccountName) @params)
                 if ($found.Count -eq 0) { Write-Warning "$($g.Name): not found (DNS Server role not installed?) - skipped."; continue }
                 $groupDn = $found[0].DistinguishedName
