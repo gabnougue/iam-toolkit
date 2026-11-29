@@ -139,6 +139,19 @@
       filtered as expected by SID (Domain Admins, SYSTEM...) are not part of this
       count: they are the definition of a legitimate trustee, not an exception.
 
+    Collections:
+      Every function that returns a collection returns it with return ,@(...) -
+      or return ,$list.ToArray() for a generic List (@() on a List[object] of
+      hashtables throws "Argument types do not match" under pwsh 7): the caller
+      always gets an array, with 0, 1 or n elements, and assigns it directly
+      ($x = Get-Thing). Never @(Get-Thing): the array would be nested in a
+      one-element array. Never piped straight into a cmdlet either: it would travel
+      as one object. Under Windows PowerShell 5.1 with StrictMode, .Count fails on
+      $null and on a scalar - the unrolled return of an empty or one-element
+      collection. First lab run, 29-Nov-2026: the baseline (0 rows) failed in
+      Export-FindingCsv for that reason; pwsh 7 tolerates it, so the tests on macOS
+      could not see it.
+
     Validation status - written without a DC (29-Nov-2026), never run:
       a) Baseline: run the detector on the lab BEFORE re-running the extended seed.
          Every remaining row is either a default ACE - to be added to
@@ -278,9 +291,11 @@ function ConvertTo-GuidKey {
 
 function Expand-SidTemplate {
     param([string[]]$Template, [string]$DomainSid, [string]$RootDomainSid)
+    $out = New-Object System.Collections.Generic.List[string]
     foreach ($t in $Template) {
-        $t.Replace('{DomainSID}', $DomainSid).Replace('{RootDomainSID}', $RootDomainSid)
+        $out.Add($t.Replace('{DomainSID}', $DomainSid).Replace('{RootDomainSID}', $RootDomainSid))
     }
+    return ,$out.ToArray()
 }
 
 function Get-GuidName {
@@ -308,11 +323,12 @@ function Get-DangerousRight {
         Returns the dangerous rights an Allow ACE grants on a target of kind
         DomainRoot / AdminSDHolder / Group, as objects @{ Right; Detail;
         Replication }. Replication is 'GetChanges' / 'GetChangesAll' for the two
-        replication rights, $null otherwise. Deny ACEs return nothing.
+        replication rights, $null otherwise. Deny ACEs return an empty array.
+        Always an array (see Collections in .NOTES).
     #>
     param($Ace, [string]$TargetKind, [hashtable]$Guids, [hashtable]$GuidNames)
 
-    if ($Ace.AccessType -ne 'Allow') { return }
+    if ($Ace.AccessType -ne 'Allow') { return ,@() }
 
     $mask = [int64]$Ace.Rights
     $ot   = ConvertTo-GuidKey $Ace.ObjectType
@@ -322,7 +338,7 @@ function Get-DangerousRight {
                     (($mask -band $ADS_RIGHT_GENERIC_ALL_AD) -eq $ADS_RIGHT_GENERIC_ALL_AD)
     if ($isGenericAll) {
         $out.Add(@{ Right = 'GenericAll'; Detail = 'Full control'; Replication = $null })
-        return $out
+        return ,$out.ToArray()
     }
 
     if ($mask -band $ADS_RIGHT_WRITE_DAC)   { $out.Add(@{ Right = 'WriteDacl';  Detail = 'Modify permissions'; Replication = $null }) }
@@ -369,7 +385,7 @@ function Get-DangerousRight {
             }
         }
     }
-    return $out
+    return ,$out.ToArray()
 }
 
 function Get-ReplicationCoverage {
@@ -422,13 +438,16 @@ function Test-Allowlisted {
 function Format-AllowlistReport {
     # One line per allowlist entry actually used, with its justification.
     param([hashtable]$Hits)
+    if ($null -eq $Hits) { $Hits = @{} }
+    $lines = New-Object System.Collections.Generic.List[string]
     $total = 0
     foreach ($h in $Hits.Values) { $total += $h.Count }
-    '{0} ACE(s) set aside by the allowlist ({1} entr(y/ies) used):' -f $total, $Hits.Count
+    $lines.Add(('{0} ACE(s) set aside by the allowlist ({1} entr(y/ies) used):' -f $total, $Hits.Count))
     foreach ($k in ($Hits.Keys | Sort-Object)) {
         $h = $Hits[$k]
-        '  - {0} x {1} {2} on {3}: {4}' -f $h.Count, $h.Entry.Trustee, $h.Entry.Right, $h.Entry.Target, $h.Entry.Justification
+        $lines.Add(('  - {0} x {1} {2} on {3}: {4}' -f $h.Count, $h.Entry.Trustee, $h.Entry.Right, $h.Entry.Target, $h.Entry.Justification))
     }
+    return ,$lines.ToArray()
 }
 
 function Get-FindingReason {
@@ -482,10 +501,15 @@ function Invoke-AclEvaluation {
           used and its count - optional); Guids (lower-case guid strings: Member,
           ResetPassword, GetChanges, GetChangesAll); GuidNames (guid -> name);
           ResolveTrustee (scriptblock: sid -> @{ Name; Type }) }
+        Always returns an array, even with 0 or 1 row (see Collections in .NOTES):
+        assign it directly, never through @().
     #>
     param([object[]]$Targets, [hashtable]$Context)
 
     $rows = New-Object System.Collections.Generic.List[object]
+    # Optional key: read with ContainsKey, a missing key fails under StrictMode.
+    $hits = $null
+    if ($Context.ContainsKey('AllowlistHits')) { $hits = $Context['AllowlistHits'] }
 
     $adminSdHolder = @($Targets | Where-Object { $_.Kind -eq 'AdminSDHolder' }) | Select-Object -First 1
     $holderKeys = New-Object System.Collections.Generic.HashSet[string]
@@ -503,14 +527,14 @@ function Invoke-AclEvaluation {
             $inheritOnly = Test-InheritOnly $ace
             if ($inheritOnly -and $target.Kind -ne 'DomainRoot') { continue }
 
-            $found = @(Get-DangerousRight -Ace $ace -TargetKind $target.Kind -Guids $Context.Guids -GuidNames $Context.GuidNames)
+            $found = Get-DangerousRight -Ace $ace -TargetKind $target.Kind -Guids $Context.Guids -GuidNames $Context.GuidNames
             foreach ($f in $found) {
                 if ($inheritOnly -and $f.Replication) { continue }
 
                 $expected = $Context.ExpectedSids.Contains($ace.Sid) -or
                             ($f.Replication -and $Context.ReplicationSids.Contains($ace.Sid))
                 if ($expected) { continue }
-                if (Test-Allowlisted -Sid $ace.Sid -TargetName $target.Name -Right $f.Right -Detail $f.Detail -Allowlist $Context.Allowlist -Hits $Context.AllowlistHits) { continue }
+                if (Test-Allowlisted -Sid $ace.Sid -TargetName $target.Name -Right $f.Right -Detail $f.Detail -Allowlist $Context.Allowlist -Hits $hits) { continue }
 
                 $detail = $f.Detail
                 $reason = Get-FindingReason -TargetKind $target.Kind -TargetName $target.Name -Right $f.Right -Detail $f.Detail
@@ -562,7 +586,7 @@ function Invoke-AclEvaluation {
 
         # Owner
         if ($target.OwnerSid -and -not $Context.ExpectedSids.Contains($target.OwnerSid) -and
-            -not (Test-Allowlisted -Sid $target.OwnerSid -TargetName $target.Name -Right 'Owner' -Detail 'Object owner' -Allowlist $Context.Allowlist -Hits $Context.AllowlistHits)) {
+            -not (Test-Allowlisted -Sid $target.OwnerSid -TargetName $target.Name -Right 'Owner' -Detail 'Object owner' -Allowlist $Context.Allowlist -Hits $hits)) {
             $trustee = & $Context.ResolveTrustee $target.OwnerSid
             $rows.Add([PSCustomObject]@{
                 Severity    = 'Critical'
@@ -599,14 +623,21 @@ function Invoke-AclEvaluation {
         $rows.Add($p.Row)
     }
 
-    return $rows
+    return ,$rows.ToArray()
 }
 
 function Sort-Finding {
+    # Always returns an array, even with 0 or 1 row. $null rows are dropped.
     param([object[]]$Rows, [string[]]$TargetOrder)
     $order = @{}
-    for ($i = 0; $i -lt $TargetOrder.Count; $i++) { $order[$TargetOrder[$i]] = $i }
-    @($Rows | Sort-Object `
+    $i = 0
+    foreach ($t in $TargetOrder) { if (-not $order.ContainsKey($t)) { $order[$t] = $i }; $i++ }
+    # foreach, not @($Rows): on 5.1, @() of a typed [object[]] parameter bound to
+    # $null yields $null, and .Count on it fails under StrictMode.
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($r in $Rows) { if ($null -ne $r) { $list.Add($r) } }
+    if ($list.Count -eq 0) { return ,@() }
+    return ,@($list | Sort-Object `
         @{ Expression = { $SEVERITY_RANK[$_.Severity] } }, `
         @{ Expression = { if ($order.ContainsKey($_.TargetName)) { $order[$_.TargetName] } else { 999 } } }, `
         @{ Expression = { $_.TrusteeName } }, `
@@ -615,16 +646,19 @@ function Sort-Finding {
 }
 
 function Export-FindingCsv {
-    # Always writes a file: the header line only when there is no row.
+    # Always writes a file: the header line only when there is no row. Accepts
+    # $null, an empty array, one row or many; $null rows are dropped.
     param([object[]]$Rows, [string]$Path)
-    if (@($Rows).Count -eq 0) {
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($r in $Rows) { if ($null -ne $r) { $list.Add($r) } }
+    if ($list.Count -eq 0) {
         $header = ($OUTPUT_COLUMNS | ForEach-Object { '"{0}"' -f $_ }) -join ','
         Set-Content -LiteralPath $Path -Value $header -Encoding UTF8
         return
     }
     $exportParams = @{ LiteralPath = $Path; Encoding = 'UTF8' }
     if ($PSVersionTable.PSVersion.Major -lt 6) { $exportParams.NoTypeInformation = $true }
-    $Rows | Select-Object $OUTPUT_COLUMNS | Export-Csv @exportParams
+    $list | Select-Object $OUTPUT_COLUMNS | Export-Csv @exportParams
 }
 
 # ---------------------------------------------------------------------------
@@ -636,8 +670,9 @@ function ConvertFrom-AdSecurityDescriptor {
     # ActiveDirectorySecurity -> @{ OwnerSid; Aces } with plain ACE objects.
     param($SecurityDescriptor)
     $sidType = [System.Security.Principal.SecurityIdentifier]
-    $aces = foreach ($r in $SecurityDescriptor.GetAccessRules($true, $true, $sidType)) {
-        [PSCustomObject]@{
+    $aces = New-Object System.Collections.Generic.List[object]
+    foreach ($r in $SecurityDescriptor.GetAccessRules($true, $true, $sidType)) {
+        $aces.Add([PSCustomObject]@{
             Sid                 = $r.IdentityReference.Value
             AccessType          = [string]$r.AccessControlType
             Rights              = [int64][int]$r.ActiveDirectoryRights
@@ -646,11 +681,11 @@ function ConvertFrom-AdSecurityDescriptor {
             IsInherited         = [bool]$r.IsInherited
             InheritanceFlags    = [int]$r.InheritanceFlags
             PropagationFlags    = [int]$r.PropagationFlags
-        }
+        })
     }
     $owner = $null
     try { $owner = $SecurityDescriptor.GetOwner($sidType).Value } catch { Write-Warning "Owner unreadable: $($_.Exception.Message)" }
-    return @{ OwnerSid = $owner; Aces = @($aces) }
+    return @{ OwnerSid = $owner; Aces = $aces.ToArray() }
 }
 
 function Invoke-Main {
@@ -725,7 +760,7 @@ function Invoke-Main {
     foreach ($s in (Expand-SidTemplate $EXPECTED_TRUSTEES $domainSid $root)) { [void]$expectedSids.Add($s) }
     foreach ($s in (Expand-SidTemplate $EXPECTED_REPLICATION_TRUSTEES $domainSid $root)) { [void]$replicationSids.Add($s) }
     $allowlist = foreach ($e in $DEFAULT_ACE_ALLOWLIST) {
-        @{ Trustee = (Expand-SidTemplate @($e.Trustee) $domainSid $root); Target = $e.Target; Right = $e.Right; Detail = $e.Detail; Justification = $e.Justification }
+        @{ Trustee = (Expand-SidTemplate @($e.Trustee) $domainSid $root)[0]; Target = $e.Target; Right = $e.Right; Detail = $e.Detail; Justification = $e.Justification }
     }
 
     # --- Targets ---------------------------------------------------------------
@@ -820,9 +855,11 @@ function Invoke-Main {
         ResolveTrustee  = $resolve
     }
 
+    # Both functions always return an array (0, 1 or n rows): assigned directly,
+    # never through @(), which would nest it.
     $rows = Invoke-AclEvaluation -Targets $targets.ToArray() -Context $context
     $order = @('Domain root', 'AdminSDHolder') + @($AUDITED_GROUPS | ForEach-Object { $_.Name })
-    $sorted = Sort-Finding -Rows @($rows) -TargetOrder $order
+    $sorted = Sort-Finding -Rows $rows -TargetOrder $order
 
     try { Export-FindingCsv -Rows $sorted -Path $OutputPath }
     catch { throw "Failed to write CSV to '$OutputPath': $($_.Exception.Message)" }
