@@ -4,17 +4,19 @@
     groups, and OUs that exercise every detection vector of the IAM Toolkit scripts.
 
 .DESCRIPTION
-    Creates ~35 users distributed across realistic OUs (IT, HR, Finance, Management, Service
+    Creates ~38 users distributed across realistic OUs (IT, HR, Finance, Management, Service
     Accounts, Disabled Users) with deliberate IAM misconfigurations clustered to mirror
     patterns seen in production audits: stale privileged accounts, legacy service accounts
     with DA + PNE, never-logged-in provisioning leftovers, empty/orphan groups, a
     too-young account that demonstrates the `Get-InactiveUsers.ps1` exclusion filter,
-    and five service accounts carrying an SPN - one per branch of the encryption-type
-    decoding and severity grading in `Get-KerberoastableAccounts.ps1`.
+    five service accounts carrying an SPN - one per branch of the encryption-type
+    decoding and severity grading in `Get-KerberoastableAccounts.ps1` - and three
+    accounts holding Domain Admin-equivalent directory permissions without any group
+    membership, for `Get-DangerousAdPermissions.ps1`.
 
-    The seed only writes attributes. It requests no Kerberos ticket and runs no
-    attack; it reproduces, in an isolated lab with synthetic data, the configurations
-    the read-only audit scripts are meant to detect.
+    The seed only writes attributes and ACEs. It requests no Kerberos ticket, runs no
+    replication and no attack; it reproduces, in an isolated lab with synthetic data,
+    the configurations the read-only audit scripts are meant to detect.
 
     The script is idempotent: re-running it leaves the lab in the same final state and
     reports what was created vs. updated vs. left untouched.
@@ -121,6 +123,32 @@
       a lab.local host name; the hosts do not need to exist - an SPN is a string
       the KDC maps to an account, and nothing in the seed resolves it.
 
+    Dangerous directory permissions (Get-DangerousAdPermissions.ps1 fixtures):
+      Three accounts that are members of no protected group, so that
+      Get-PrivilegedUsers and adminCount never see them:
+
+        Account      ACE written                                  Expected
+        -----------  -------------------------------------------  ------------------
+        svc-sync     DS-Replication-Get-Changes and               2 rows, Critical
+                     DS-Replication-Get-Changes-All on the        (DCSync)
+                     domain root
+        svc-dirsync  DS-Replication-Get-Changes only, domain root 1 row, Medium
+        hd-legacy    WriteDacl on CN=AdminSDHolder,CN=System      1 row Critical on
+                                                                  AdminSDHolder +
+                                                                  1 per SDProp-
+                                                                  protected group
+
+      hd-legacy's ACE is written on AdminSDHolder, never on a protected group
+      directly: SDProp would erase an ACE set on Domain Admins at its next run. Once
+      SDProp has run (forced in lab-setup.md, Step 10), the ACE is on each of the 10
+      SDProp-protected groups among the 13 audited ones, and on every protected
+      account. The ACEs carry no Description: cleanup identifies them by their
+      trustee, a [SEEDED-LAB] account.
+
+      Scenarios: svc-sync is a former synchronisation tool whose rights were never
+      removed; svc-dirsync exports the directory without the secrets; hd-legacy is a
+      helpdesk right granted "temporarily" long ago.
+
     Backdating that would work but is not attempted here:
       Manipulating the DC clock (Set-Date on the DC while stopped, or Azure VM
       snapshot / restore) can produce past PasswordLastSet values organically. That
@@ -143,9 +171,14 @@
                      msDS-SupportedEncryptionTypes compared as an integer with
                      absent-vs-absent handled explicitly; written only on a real
                      difference. A second run reports KerberosConfigUpdated = 0.
+      ACEs:          the explicit (non-inherited) Allow ACEs of the target are read
+                     and the ACE is added only if none already grants the same
+                     trustee the same rights on the same object GUID. A second run
+                     reports AclUpdated = 0.
 
     Requires the ActiveDirectory PowerShell module (RSAT-AD-PowerShell) and Domain
-    Admin rights (to add members to protected groups; adminCount propagation depends
+    Admin rights (to add members to protected groups and to write the DACL of the
+    domain root and of AdminSDHolder; adminCount and AdminSDHolder propagation depend
     on SDProp scheduling - see lab-setup.md for the forcing procedure).
 #>
 
@@ -165,6 +198,9 @@ if (-not (Get-Module -ListAvailable -Name ActiveDirectory)) {
     throw "The ActiveDirectory module is not installed. Install RSAT (RSAT-AD-PowerShell) and re-run."
 }
 Import-Module ActiveDirectory -ErrorAction Stop
+# System.DirectoryServices provides ActiveDirectoryRights / ActiveDirectoryAccessRule
+# for the ACL fixtures; loaded explicitly rather than relying on the AD module.
+Add-Type -AssemblyName System.DirectoryServices
 
 # --- Safety: refuse non-lab domains unless -Force ---
 try {
@@ -205,6 +241,8 @@ $summary = [PSCustomObject]@{
     MembershipsExisting    = 0
     KerberosConfigUpdated  = 0
     KerberosConfigUnchanged = 0
+    AclUpdated             = 0
+    AclUnchanged           = 0
     Warnings               = New-Object System.Collections.Generic.List[string]
 }
 
@@ -219,6 +257,11 @@ $ENCTYPES_RC4_ONLY = $ENCTYPE_RC4_HMAC                                  # 0x04
 $ENCTYPES_AES_ONLY = $ENCTYPE_AES128 -bor $ENCTYPE_AES256               # 0x18
 $ENCTYPES_RC4_AES  = $ENCTYPE_RC4_HMAC -bor $ENCTYPES_AES_ONLY          # 0x1C
 $ENCTYPES_ATTR     = 'msDS-SupportedEncryptionTypes'
+
+# Extended-right GUIDs used by the ACL fixtures. Fixed by the AD schema, identical
+# in every forest; same values as Get-DangerousAdPermissions.ps1.
+$GUID_DS_REPLICATION_GET_CHANGES     = [guid]'1131f6aa-9c07-11d1-f79f-00c04fc2dcd2'   # DS-Replication-Get-Changes
+$GUID_DS_REPLICATION_GET_CHANGES_ALL = [guid]'1131f6ad-9c07-11d1-f79f-00c04fc2dcd2'   # DS-Replication-Get-Changes-All
 
 # --- Helpers ---
 
@@ -335,6 +378,59 @@ function Set-LabServiceAccountKerberos {
     }
 
     $script:summary.KerberosConfigUpdated++
+}
+
+function Set-LabAce {
+    <#
+        Adds one explicit Allow ACE (no inheritance) for a seeded account on a
+        target object, unless an explicit Allow ACE already grants that trustee at
+        least those rights on that object GUID.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$TargetDN,
+        [Parameter(Mandatory)][string]$TrusteeSam,
+        [Parameter(Mandatory)][System.DirectoryServices.ActiveDirectoryRights]$Rights,
+        [Parameter()][guid]$ObjectType = [guid]::Empty
+    )
+
+    $label = "ACE $Rights$(if ($ObjectType -ne [guid]::Empty) { " ($ObjectType)" }) for '$TrusteeSam' on '$TargetDN'"
+    try {
+        $sid = (Get-ADUser -Identity $TrusteeSam -ErrorAction Stop).SID
+        $obj = Get-ADObject -Identity $TargetDN -Properties nTSecurityDescriptor -ErrorAction Stop
+    }
+    catch {
+        $script:summary.Warnings.Add("$label read failed: $($_.Exception.Message)")
+        return
+    }
+
+    $sd = $obj.nTSecurityDescriptor
+    $wanted = [int]$Rights
+    $present = @($sd.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]) | Where-Object {
+        $_.IdentityReference.Value -eq $sid.Value -and
+        $_.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+        (([int]$_.ActiveDirectoryRights -band $wanted) -eq $wanted) -and
+        $_.ObjectType -eq $ObjectType
+    })
+    if ($present.Count -gt 0) {
+        $script:summary.AclUnchanged++
+        return
+    }
+
+    try {
+        $rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule(
+            $sid, $Rights, [System.Security.AccessControl.AccessControlType]::Allow, $ObjectType,
+            [System.DirectoryServices.ActiveDirectorySecurityInheritance]::None)
+        $sd.AddAccessRule($rule)
+        # VERIFY-ON-FIRST-RUN: DACL written back with Set-ADObject -Replace on
+        # nTSecurityDescriptor (no AD: drive dependency). Confirm the write succeeds
+        # on the domain root and on AdminSDHolder, that the owner and the other ACEs
+        # are untouched, and that a second run reports AclUpdated = 0.
+        Set-ADObject -Identity $TargetDN -Replace @{ nTSecurityDescriptor = $sd } -ErrorAction Stop
+        $script:summary.AclUpdated++
+    }
+    catch {
+        $script:summary.Warnings.Add("$label write failed: $($_.Exception.Message)")
+    }
 }
 
 function New-LabUser {
@@ -495,11 +591,11 @@ function New-LabGroup {
 $ouNames = 'IT', 'HR', 'Finance', 'Management', 'Service Accounts', 'Disabled Users'
 foreach ($ou in $ouNames) { [void] (New-LabOU -Name $ou -ParentDN $DomainDN) }
 
-# Users (35 total) - clustered to produce realistic cross-vector findings.
+# Users (38 total) - clustered to produce realistic cross-vector findings.
 # NOTE: PasswordAgeDays was removed after the 26-Aug-2026 lab run - pwdLastSet only
 # accepts 0 / -1 via LDAP. InactiveDays / NeverLoggedIn remain as semantic markers.
 $users = @(
-    # IT (8) - privileged + stale + legacy
+    # IT (9) - privileged + stale + legacy
     @{ Sam='jadams';          Name='James Adams';        OU='IT'; Description="$marker IT admin, active, Direct DA";                              AddToGroups=@('Domain Admins') }
     @{ Sam='mlefevre';        Name='Marc Lefevre';       OU='IT'; Description="$marker Stale DA - intent inactive 180d (appears never-authenticated in reports)";          AddToGroups=@('Domain Admins'); InactiveDays=180 }
     @{ Sam='sysadmin-legacy'; Name='Legacy Sysadmin';    OU='IT'; Description="$marker Triple finding: BackupOp + PNE + intent inactive 250d";           AddToGroups=@('Backup Operators'); PNE=$true; InactiveDays=250 }
@@ -508,6 +604,7 @@ $users = @(
     @{ Sam='rmills';          Name='Robert Mills';       OU='IT'; Description="$marker PNE set (uniform PasswordAge across seeded PNE accounts)";                                PNE=$true }
     @{ Sam='cstein';          Name='Catherine Stein';    OU='IT'; Description="$marker Provisioning leftover - never logged in";                  NeverLoggedIn=$true }
     @{ Sam='ldubois';         Name='Lucas Dubois';       OU='IT'; Description="$marker Edge case: created today, never logged in (too-young filter demo)"; NeverLoggedIn=$true }
+    @{ Sam='hd-legacy';       Name='Helpdesk Legacy';    OU='IT'; Description="$marker Helpdesk: WriteDacl on AdminSDHolder granted 'temporarily' long ago (expected Critical, propagated by SDProp)" }
 
     # HR (6) - mostly normal + a stale PNE
     @{ Sam='mbianchi';        Name='Maria Bianchi';      OU='HR'; Description="$marker HR manager" }
@@ -530,7 +627,7 @@ $users = @(
     @{ Sam='ccfo';            Name='Catherine CFO';      OU='Management'; Description="$marker CFO with PNE + intent inactive 100d";                    PNE=$true; InactiveDays=100 }
     @{ Sam='dvp';             Name='David VP';           OU='Management'; Description="$marker Normal VP" }
 
-    # Service Accounts (9) - the high-value findings
+    # Service Accounts (11) - the high-value findings
     @{ Sam='svc-backup';      Name='svc-backup';         OU='Service Accounts'; Description="$marker Legacy service account: DA + PNE + SPN in RC4 (Kerberoasting worst case)"; AddToGroups=@('Domain Admins');      PNE=$true; ServicePrincipalNames=@('MSSQLSvc/bkp-sql01.lab.local:1433'); SupportedEncryptionTypes=$ENCTYPES_RC4_ONLY }
     @{ Sam='svc-sql';         Name='svc-sql';            OU='Service Accounts'; Description="$marker BackupOp + PNE";                                          AddToGroups=@('Backup Operators');   PNE=$true }
     @{ Sam='svc-print';       Name='svc-print';          OU='Service Accounts'; Description="$marker Service account never logged in (dead service?)";          NeverLoggedIn=$true }
@@ -542,6 +639,10 @@ $users = @(
     @{ Sam='svc-modern';      Name='svc-modern';         OU='Service Accounts'; Description="$marker SPN, AES only, unprivileged (expected Low / AES)";               ServicePrincipalNames=@('HTTP/portal.lab.local');            SupportedEncryptionTypes=$ENCTYPES_AES_ONLY }
     @{ Sam='svc-mixed';       Name='svc-mixed';          OU='Service Accounts'; Description="$marker SPN, RC4 + AES (0x1C), unprivileged (expected Medium / RC4+AES)"; ServicePrincipalNames=@('MSSQLSvc/app-sql01.lab.local:1433'); SupportedEncryptionTypes=$ENCTYPES_RC4_AES }
     @{ Sam='svc-default';     Name='svc-default';        OU='Service Accounts'; Description="$marker SPN, enc. types attribute absent (expected Medium / NotConfigured)"; ServicePrincipalNames=@('HTTP/legacy-app.lab.local');       SupportedEncryptionTypes=$null }
+
+    # Dangerous ACL fixtures - no group membership (see .NOTES)
+    @{ Sam='svc-sync';        Name='svc-sync';           OU='Service Accounts'; Description="$marker Former sync tool: both replication rights on the domain root never removed (expected Critical / DCSync)" }
+    @{ Sam='svc-dirsync';     Name='svc-dirsync';        OU='Service Accounts'; Description="$marker Directory export tool: DS-Replication-Get-Changes only (expected Medium)" }
 
     # Disabled Users (3) - should NOT appear in default-mode reports
     @{ Sam='jsmith';          Name='Jane Smith';         OU='Disabled Users'; Description="$marker Disabled, intent inactive 300d";                       Disabled=$true; InactiveDays=300 }
@@ -570,6 +671,17 @@ foreach ($g in $groups) {
     New-LabGroup @params
 }
 
+# Dangerous ACL fixtures (3 accounts, 4 ACEs) - see .NOTES
+$adminSdHolderDN = "CN=AdminSDHolder,CN=System,$DomainDN"
+$aclFixtures = @(
+    @{ TargetDN = $DomainDN;        TrusteeSam = 'svc-sync';    Rights = 'ExtendedRight'; ObjectType = $GUID_DS_REPLICATION_GET_CHANGES }
+    @{ TargetDN = $DomainDN;        TrusteeSam = 'svc-sync';    Rights = 'ExtendedRight'; ObjectType = $GUID_DS_REPLICATION_GET_CHANGES_ALL }
+    @{ TargetDN = $DomainDN;        TrusteeSam = 'svc-dirsync'; Rights = 'ExtendedRight'; ObjectType = $GUID_DS_REPLICATION_GET_CHANGES }
+    # On AdminSDHolder, not on a protected group: SDProp would erase it there.
+    @{ TargetDN = $adminSdHolderDN; TrusteeSam = 'hd-legacy';   Rights = 'WriteDacl' }
+)
+foreach ($a in $aclFixtures) { Set-LabAce @a }
+
 # --- Summary ---
 Write-Host ""
 Write-Host "=== SEED SUMMARY ===" -ForegroundColor Cyan
@@ -585,8 +697,10 @@ else {
 
 Write-Host ""
 Write-Host "Next step: force SDProp so adminCount propagates immediately to the new" -ForegroundColor Cyan
-Write-Host "  members of protected groups (otherwise Get-PrivilegedUsers under-reports" -ForegroundColor Cyan
-Write-Host "  until SDProp runs - every 60 min of PDC uptime, not wall-clock time)." -ForegroundColor Cyan
+Write-Host "  members of protected groups, and the AdminSDHolder ACE (hd-legacy) reaches" -ForegroundColor Cyan
+Write-Host "  every protected group (otherwise Get-PrivilegedUsers under-reports and" -ForegroundColor Cyan
+Write-Host "  Get-DangerousAdPermissions shows hd-legacy on AdminSDHolder only, until" -ForegroundColor Cyan
+Write-Host "  SDProp runs - every 60 min of PDC uptime, not wall-clock time)." -ForegroundColor Cyan
 Write-Host "  See lab-setup.md for the one-liner and the rationale." -ForegroundColor Cyan
 
 Write-Host ""
@@ -595,3 +709,4 @@ Write-Host "  .\scripts\powershell\Get-InactiveUsers.ps1        -IncludeNewlyCre
 Write-Host "  .\scripts\powershell\Get-PrivilegedUsers.ps1"
 Write-Host "  .\scripts\powershell\Get-PasswordNeverExpires.ps1"
 Write-Host "  .\scripts\powershell\Get-KerberoastableAccounts.ps1"
+Write-Host "  .\scripts\powershell\Get-DangerousAdPermissions.ps1"
