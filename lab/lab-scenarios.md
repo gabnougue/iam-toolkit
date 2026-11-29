@@ -12,7 +12,7 @@ you that multiple controls failed on the same identity.
 ## How to use this document
 
 1. Run `seed-test-users.ps1` against your `lab.local` domain.
-2. Run the four detection scripts (see the validation walkthrough at the bottom).
+2. Run the detection scripts (see the validation walkthrough at the bottom).
 3. Open each CSV alongside the relevant scenario section here to interpret the findings.
 4. For client-facing work: this catalogue is the source material for explaining "what we
    look for and why" in scoping conversations.
@@ -41,7 +41,8 @@ authenticated since creation".
 
 The 27 August re-run confirmed the point: `inactive.csv` returns **every enabled
 account** in the lab (28 rows out of 31 — all users minus the 3 disabled; 32 out of 35
-since the Kerberoasting fixtures were added). That is not
+since the Kerberoasting fixtures were added; 35 out of 38 since the ACL fixtures,
+measured 29-Nov-2026). That is not
 a symptom of a dormant estate; it is a symptom of the observable being uniform across
 the seeded surface. **In a real audit, an inactivity column that surfaces the entire
 perimeter means the directory-side data is not exploitable** — typical causes: a
@@ -688,47 +689,136 @@ are regenerated.
 
 ---
 
+## Scenario 16 — Domain Admin-Equivalent Rights Through Directory ACLs
+
+**Personas**: `svc-sync`, `svc-dirsync` (OU=Service Accounts), `hd-legacy` (OU=IT). None
+of them is a member of any group.
+
+**Configuration in the lab**: the seed writes four Allow ACEs, no membership:
+
+| Account       | Object                          | ACE                                                             | Measured (`Get-DangerousAdPermissions.ps1`, 29-Nov-2026) |
+|---------------|---------------------------------|-----------------------------------------------------------------|---------------------------------------------|
+| `svc-sync`    | domain root (`DC=lab,DC=local`) | `DS-Replication-Get-Changes` + `DS-Replication-Get-Changes-All` | 2 rows, Critical (DCSync)                   |
+| `svc-dirsync` | domain root                     | `DS-Replication-Get-Changes` only                               | 1 row, Medium                               |
+| `hd-legacy`   | `CN=AdminSDHolder,CN=System`    | `WriteDacl`                                                     | 1 row Critical on AdminSDHolder (`Source = Direct`) + 1 row Critical per SDProp-protected group (`Source = AdminSDHolder`) |
+
+**Measured on 29 November 2026**, after SDProp was forced: 14 rows, 13 Critical and
+1 Medium, all with `IsInherited = False`. `hd-legacy` appears on the 10
+SDProp-protected groups among the 13 audited ones (Enterprise Admins, Schema Admins,
+Enterprise Key Admins, Domain Admins, Key Admins, Administrators, Account Operators,
+Server Operators, Print Operators, Backup Operators) with `Source = AdminSDHolder`,
+and not on DnsAdmins, Cert Publishers or Group Policy Creator Owners, which SDProp
+does not protect. The baseline run before the extended seed returned 0 rows on 15
+audited objects, with 3 default ACEs set aside by the allowlist (lab-setup.md,
+Step 9). The seed is idempotent on the ACLs: first run `AclUpdated = 4`, second run
+`AclUpdated = 0`, `AclUnchanged = 4`.
+
+Only two rights are exercised by these fixtures: the replication extended rights and
+`WriteDacl`. The other rules of the detector (owner, `GenericAll`, `GenericWrite`,
+`WriteOwner`, `WriteProperty` on `member`, Self-Membership, reset password) are
+covered by its Pester tests only.
+
+**Real-world context**:
+- `svc-sync` — a former synchronisation tool (identity connector, old directory sync
+  product) that was granted "Replicating Directory Changes" and "... All" to read
+  password hashes, then decommissioned. The service is gone, the rights are not.
+- `svc-dirsync` — an export tool that only needed the directory content: one
+  replication right, without the secrets.
+- `hd-legacy` — a helpdesk account given a right on AdminSDHolder "temporarily", to
+  stop SDProp from reverting a delegation on an admin account. The fix outlived the
+  incident.
+
+**Threat model**:
+- **DCSync** (`svc-sync`): whoever controls the account asks a DC to replicate any
+  secret — `krbtgt` included — from any machine on the network. No code runs on the
+  DC, no group changes, and the traffic is the DC-to-DC replication protocol. The
+  account is Domain Admin in all but name, and appears in no membership report.
+- **Replication without secrets** (`svc-dirsync`): the whole directory can be
+  exported (accounts, groups, attributes, ACLs), password hashes excluded. Graded
+  Medium: exposure, not control — but one right short of DCSync.
+- **AdminSDHolder** (`hd-legacy`): SDProp copies the AdminSDHolder DACL to every
+  protected group and account every 60 minutes of PDC uptime. `WriteDacl` there means
+  `WriteDacl` on Domain Admins and on each of its members — grant yourself
+  `WriteProperty` on `member`, add yourself to DA. Removing the ACE from Domain Admins
+  achieves nothing: SDProp puts it back.
+
+**Detection**:
+- `Get-PrivilegedUsers.ps1` → nothing: no membership. `adminCount` stays unset on all
+  three accounts. Measured: `privileged-users.csv` is byte-identical before and after
+  the extended seed.
+- `Get-InactiveUsers.ps1 -IncludeNewlyCreated` → the three accounts, among the
+  non-discriminating rows. Nothing marks them out.
+- `Get-CorrelatedRisks.ps1` → nothing: it does not read the ACL report yet (roadmap),
+  and the three accounts trigger no rule. Measured: `correlated-risks.csv` is
+  byte-identical before and after the extended seed; the three accounts are among the
+  19 that trigger no rule. `PrivilegeLevel None` means "member of none of the audited
+  groups", not "harmless".
+- `Get-DangerousAdPermissions.ps1` → the rows in the table above. The `Source` column
+  on the group rows points to AdminSDHolder: one cause, ten symptoms.
+
+This is the scenario the detector exists for: Domain Admin-equivalent privilege that
+every membership-based control misses.
+
+**Remediation**:
+- Remove the replication ACEs of `svc-sync` and `svc-dirsync` from the domain root
+  (after confirming no live service uses them), then disable the accounts. For
+  `svc-sync`, treat the `krbtgt` key as potentially exposed: two `krbtgt` password
+  resets, spaced by the ticket lifetime.
+- Remove the `hd-legacy` ACE **from AdminSDHolder**, then force SDProp: the copies on
+  the protected groups disappear with it. Removing them group by group first is
+  wasted work.
+- Review the DACL of the domain root and of AdminSDHolder after any change of
+  synchronisation or helpdesk tooling: these two objects carry the delegations that
+  outlive their reason.
+
+---
+
 ## Cross-vector findings matrix
 
-The table below shows which seeded principals surface in each of the four reports.
+The table below shows which seeded principals surface in each of the five reports.
 The rows with several cells set are the highest-priority findings in any real audit.
 The Kerberoastable column gives the severity `Get-KerberoastableAccounts.ps1` assigns
-(`—` = not in that report).
+(`—` = not in that report), and the Dangerous ACL column the severity
+`Get-DangerousAdPermissions.ps1` assigns (measured 29-Nov-2026).
 
 **The Inactive column has lost its discriminating power in this lab.** Every enabled
 account has `whenCreated = today` AND `lastLogonTimestamp = null` (see calibration
-note), so `Get-InactiveUsers.ps1 -IncludeNewlyCreated` returns all 32 enabled
-accounts. The column is marked "yes" for every enabled seeded account below, kept for
+note), so `Get-InactiveUsers.ps1 -IncludeNewlyCreated` returns all 35 enabled
+seeded accounts (measured 29-Nov-2026; 32 before the seed carried the three Scenario
+16 accounts). The column is marked "yes" for every enabled seeded account below, kept for
 completeness. In an audit report of the lab this signal would be **discounted, not
 consumed** — the priority list is derived from the intersection with `Privileged` and
 `PNE` (see the join query below), and the `Inactive` column is treated as noise for
 this dataset.
 
-| Persona            | Inactive | Privileged | PNE | Kerberoastable | Notes |
-|--------------------|:--------:|:----------:|:---:|:--------------:|---|
-| `svc-legacy`       | yes      | yes        | yes | — | Worst case — surfaces in all 3 reports (see Scenario 4) |
-| `sysadmin-legacy`  | yes      | yes        | yes | — | Backup Op + PNE + never-authenticated (see Scenario 2) |
-| `svc-backup`       | yes      | yes        | yes | Critical | Kerberoasting worst case: DA + PNE + RC4 SPN — the only persona in all 4 reports (see Scenario 3) |
-| `svc-sql`          | yes      | yes        | yes | — | Backup Op + PNE. Now 3-way for the same reason |
-| `mlefevre`         | yes      | yes        | —   | — | Stale DA (never-authenticated) |
-| `ccfo`             | yes      | —          | yes | — | Exec + PNE |
-| `alopez`           | yes      | —          | yes | — | HR + PNE |
-| `aceo`             | yes      | yes        | —   | — | Excessive operator (Account Operators) |
-| `jadams`           | yes      | yes        | —   | — | Active DA — but observable is still "never authenticated" in the lab |
-| `rmills`           | yes      | —          | yes | — | Standalone PNE |
-| `pkim`             | yes      | —          | yes | — | Standalone PNE |
-| `svc-monitor`      | yes      | —          | yes | — | Service PNE (not privileged) |
-| `cstein`           | yes      | —          | —   | — | Provisioning ghost (never authenticated) |
-| `jthomas`          | yes      | —          | —   | — | Provisioning ghost |
-| `svc-print`        | yes      | —          | —   | — | Provisioning ghost (service) |
-| `ldubois`\*        | yes      | —          | —   | — | Too-young filter validation |
-| `ptaylor`          | yes      | —          | —   | — | Must-change-at-next-logon — appears alongside the others because Inactive discriminates nothing |
-| `akovach`, `mbianchi`, `ksimon`, `ewright`, `dweber`, `gnakamura`, `msanchez`, `tbrown`, `hwhite`, `bcoo`, `dvp` | yes | — | — | — | Baseline users — surface in Inactive only because the column is non-discriminating in this lab |
-| `svc-web`          | yes      | —          | —   | Medium | RC4-only SPN, unprivileged (Scenario 15) |
-| `svc-mixed`        | yes      | —          | —   | Medium | RC4 + AES SPN — fixture for the 0x1C test (Scenario 15) |
-| `svc-default`      | yes      | —          | —   | Medium | SPN, encryption types not configured (Scenario 15) |
-| `svc-modern`       | yes      | —          | —   | Low | AES-only SPN (Scenario 15) |
-| `jsmith`/`rpark`/`wlegacy` | — | —      | —\* | — | Disabled — must NOT surface in any default-mode report |
+| Persona            | Inactive | Privileged | PNE | Kerberoastable | Dangerous ACL | Notes |
+|--------------------|:--------:|:----------:|:---:|:--------------:|:-------------:|---|
+| `svc-legacy`       | yes      | yes        | yes | — | — | Worst case — surfaces in all 3 reports (see Scenario 4) |
+| `sysadmin-legacy`  | yes      | yes        | yes | — | — | Backup Op + PNE + never-authenticated (see Scenario 2) |
+| `svc-backup`       | yes      | yes        | yes | Critical | — | Kerberoasting worst case: DA + PNE + RC4 SPN — the only persona in all 4 reports (see Scenario 3) |
+| `svc-sql`          | yes      | yes        | yes | — | — | Backup Op + PNE. Now 3-way for the same reason |
+| `mlefevre`         | yes      | yes        | —   | — | — | Stale DA (never-authenticated) |
+| `ccfo`             | yes      | —          | yes | — | — | Exec + PNE |
+| `alopez`           | yes      | —          | yes | — | — | HR + PNE |
+| `aceo`             | yes      | yes        | —   | — | — | Excessive operator (Account Operators) |
+| `jadams`           | yes      | yes        | —   | — | — | Active DA — but observable is still "never authenticated" in the lab |
+| `rmills`           | yes      | —          | yes | — | — | Standalone PNE |
+| `pkim`             | yes      | —          | yes | — | — | Standalone PNE |
+| `svc-monitor`      | yes      | —          | yes | — | — | Service PNE (not privileged) |
+| `cstein`           | yes      | —          | —   | — | — | Provisioning ghost (never authenticated) |
+| `jthomas`          | yes      | —          | —   | — | — | Provisioning ghost |
+| `svc-print`        | yes      | —          | —   | — | — | Provisioning ghost (service) |
+| `ldubois`\*        | yes      | —          | —   | — | — | Too-young filter validation |
+| `ptaylor`          | yes      | —          | —   | — | — | Must-change-at-next-logon — appears alongside the others because Inactive discriminates nothing |
+| `akovach`, `mbianchi`, `ksimon`, `ewright`, `dweber`, `gnakamura`, `msanchez`, `tbrown`, `hwhite`, `bcoo`, `dvp` | yes | — | — | — | — | Baseline users — surface in Inactive only because the column is non-discriminating in this lab |
+| `svc-web`          | yes      | —          | —   | Medium | — | RC4-only SPN, unprivileged (Scenario 15) |
+| `svc-mixed`        | yes      | —          | —   | Medium | — | RC4 + AES SPN — fixture for the 0x1C test (Scenario 15) |
+| `svc-default`      | yes      | —          | —   | Medium | — | SPN, encryption types not configured (Scenario 15) |
+| `svc-modern`       | yes      | —          | —   | Low | — | AES-only SPN (Scenario 15) |
+| `svc-sync`         | yes      | —          | —   | — | Critical | DCSync rights on the domain root, no membership (Scenario 16) |
+| `svc-dirsync`      | yes      | —          | —   | — | Medium | `DS-Replication-Get-Changes` only (Scenario 16) |
+| `hd-legacy`        | yes      | —          | —   | — | Critical | `WriteDacl` on AdminSDHolder, propagated by SDProp to 10 groups (Scenario 16) |
+| `jsmith`/`rpark`/`wlegacy` | — | —      | —\* | — | — | Disabled — must NOT surface in any default-mode report |
 
 \* `wlegacy` carries `PasswordNeverExpires` (former DA member, flag never removed at
 off-boarding). It stays out of the default `pne.csv` because the LDAP filter excludes
@@ -756,17 +846,22 @@ Run from the repository root on the lab DC (or a host with RSAT against `lab.loc
 .\scripts\powershell\Get-PrivilegedUsers.ps1        -OutputPath .\outputs\privileged.csv
 .\scripts\powershell\Get-PasswordNeverExpires.ps1   -OutputPath .\outputs\pne.csv
 .\scripts\powershell\Get-KerberoastableAccounts.ps1 -OutputPath .\outputs\kerberoastable.csv
+.\scripts\powershell\Get-DangerousAdPermissions.ps1 -OutputPath .\outputs\dangerous-acl.csv
 ```
 
-### Expected counts (lab baseline — measured 27-Nov-2026 on the rebuilt lab)
+`Get-DangerousAdPermissions.ps1` needs SDProp to have run after the seed (lab-setup.md,
+Step 10): until then `hd-legacy` appears on AdminSDHolder only.
+
+### Expected counts (lab baseline — measured 29-Nov-2026 on the rebuilt lab, 38 seeded users)
 
 | Report                          | Expected rows | Notes |
 |---------------------------------|:-------------:|---|
-| `inactive.csv` (with switch)    | **32**        | All enabled seeded users (35 − 3 disabled; measured 27-Nov-2026). `Get-InactiveUsers.ps1` cannot distinguish them because `whenCreated = today` and `lastLogonTimestamp = null` on every account. See the "criterion that matches 100%" note above — read this column as noise, not signal, in the lab dataset. |
-| `inactive.csv` (without switch) | 0             | All seeded users excluded as too-young — validates the filter |
+| `inactive.csv` (with switch)    | **35**        | All enabled seeded users (38 − 3 disabled; measured 29-Nov-2026, 32 on 27-Nov-2026 with the 35-user seed). `Get-InactiveUsers.ps1` cannot distinguish them because `whenCreated = today` and `lastLogonTimestamp = null` on every account. See the "criterion that matches 100%" note above — read this column as noise, not signal, in the lab dataset. |
+| `inactive.csv` (without switch) | 0             | All seeded users excluded as too-young — validates the filter. Measured 29-Nov-2026: no file is written on 0 rows (header-only CSV: backlog). |
 | `privileged.csv`                | **16**        | Measured 27-Nov-2026. Direct + Nested walk across DA, Backup Ops, Account Ops, plus the built-in administrator account (RID 500: `labadmin` on Azure, `Administrator` on a hypervisor) appearing in five groups: Administrators, Domain Admins, Enterprise Admins, Schema Admins, Group Policy Creator Owners. Cross-check with `Step 10 — Force SDProp` in [lab-setup.md](lab-setup.md); `adminCount` is `$null` on fresh DA members until SDProp propagates. |
 | `pne.csv`                       | 9             | Excludes disabled, excludes managed service accounts (none seeded) |
 | `kerberoastable.csv`            | **5**         | Measured 27-Nov-2026, order and severities as listed. `svc-backup` (Critical), then `svc-default`, `svc-mixed`, `svc-web` (Medium), then `svc-modern` (Low). No other user object in the lab carries an SPN; `krbtgt` is excluded by the script. See Scenario 15. |
+| `dangerous-acl.csv`             | 0, then **14** | Measured 29-Nov-2026. 0 on the baseline run (before the seed carries the Scenario 16 fixtures; 15 audited objects, 3 default ACEs set aside by the allowlist); 14 after the extended seed and SDProp, 13 Critical and 1 Medium: `svc-sync` 2 Critical, `svc-dirsync` 1 Medium, `hd-legacy` 1 Critical on AdminSDHolder + 10 Critical on the SDProp-protected groups. See Scenario 16. Always written, header-only when empty. |
 | `pne.csv` (`-IncludeDisabled`)  | 11+           | The 9 above, plus `wlegacy` (seeded disabled former DA with the PNE flag left behind) and the built-in `Guest` (disabled, PNE, `pwdLastSet = 0` so it lands at the bottom of the sort with empty PasswordLastSet / PasswordAge). `krbtgt` may also appear depending on domain configuration. |
 
 ### Validation checks to perform
@@ -782,7 +877,7 @@ Run from the repository root on the lab DC (or a host with RSAT against `lab.loc
    is `Never` on every row the ordering within each tier is by `SamAccountName`.
    Expect the privileged tier to contain `jadams`, `mlefevre`, `svc-backup`,
    `svc-legacy`, `svc-sql`, `sysadmin-legacy`, `aceo` (once SDProp has propagated),
-   followed by the non-privileged enabled accounts alphabetically. Total 32 rows —
+   followed by the non-privileged enabled accounts alphabetically. Total 35 rows —
    see the calibration note before treating this as a finding.
 3. **`privileged.csv`** should contain (at minimum) rows for `jadams`, `mlefevre`,
    `svc-backup`, `svc-legacy` all tagged `Direct, Domain Admins`, and each of them
@@ -809,6 +904,13 @@ Run from the repository root on the lab DC (or a host with RSAT against `lab.loc
    `SupportedEncryptionTypesRaw` against Scenario 15 (`4`, empty, `28`, `4`, `24`) —
    that column is the evidence the decoding is right. If `svc-backup` reads `Medium`,
    SDProp has not run yet (lab-setup.md, Step 10).
+7. **`dangerous-acl.csv`** (measured 29-Nov-2026): 14 rows, Critical first.
+   `svc-sync` holds two rows on `Domain root` (`DS-Replication-Get-Changes`,
+   `DS-Replication-Get-Changes-All`), both Critical with a DCSync reason;
+   `svc-dirsync` one Medium row on `Domain root`; `hd-legacy` one `WriteDacl` row on
+   `AdminSDHolder` with `Source = Direct` and one per SDProp-protected group with
+   `Source = AdminSDHolder`. No row for DnsAdmins, Cert Publishers or Group Policy
+   Creator Owners. If `hd-legacy` appears on AdminSDHolder only, SDProp has not run.
 
 ### Cross-vector join
 

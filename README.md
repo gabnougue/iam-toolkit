@@ -37,7 +37,8 @@ English.
 | `Get-PrivilegedUsers.ps1` | Members (direct and nested) of sensitive AD groups |
 | `Get-PasswordNeverExpires.ps1` | Accounts flagged with `PasswordNeverExpires` |
 | `Get-KerberoastableAccounts.ps1` | User accounts carrying an SPN (Kerberoasting exposure), graded by privilege and accepted encryption types |
-| `Get-CorrelatedRisks.ps1` | Reads the four CSVs above (no directory access) and lists the accounts whose findings combine into a compromise path, graded by explicit rules (R1-R10) with their justification - no numeric score |
+| `Get-DangerousAdPermissions.ps1` | Domain Admin-equivalent rights granted by ACLs rather than membership: DCSync, `WriteDacl` / `WriteOwner` / full control, write on `member` and Self-Membership, reset password, unexpected owners - on the domain root, AdminSDHolder and the 13 audited groups, with what SDProp copied from AdminSDHolder told apart |
+| `Get-CorrelatedRisks.ps1` | Reads the first four CSVs above (no directory access) and lists the accounts whose findings combine into a compromise path, graded by explicit rules (R1-R10) with their justification - no numeric score |
 
 Each script writes a CSV ready to be reviewed, filtered, or fed into a report.
 
@@ -69,6 +70,9 @@ Sample CSV output from a real lab run is in
 
 # User accounts exposed to Kerberoasting
 .\scripts\powershell\Get-KerberoastableAccounts.ps1 -OutputPath .\outputs\kerberoastable.csv
+
+# Dangerous directory permissions (DCSync, AdminSDHolder, protected groups)
+.\scripts\powershell\Get-DangerousAdPermissions.ps1 -OutputPath .\outputs\dangerous-acl.csv
 ```
 
 Every script supports `-OutputPath` and ships with comment-based help
@@ -96,10 +100,12 @@ a state whose expected output is known in advance.
 - [`lab/lab-setup.md`](lab/lab-setup.md) — building the DC from scratch, on a
   hypervisor or on Azure, with the gotchas specific to each
 - [`lab/seed-test-users.ps1`](lab/seed-test-users.ps1) — populates the domain with
-  35 users and clustered misconfigurations, including five kerberoastable service
-  accounts (idempotent)
-- [`lab/lab-scenarios.md`](lab/lab-scenarios.md) — the 15 scenarios the lab
-  simulates, each with its real-world context, threat model, and remediation
+  38 users and clustered misconfigurations, including five kerberoastable service
+  accounts and three accounts holding Domain Admin-equivalent ACL rights without
+  any group membership (idempotent)
+- [`lab/lab-scenarios.md`](lab/lab-scenarios.md) — the 16 scenarios the lab
+  simulates, each with its real-world context, threat model, and remediation;
+  Scenario 16 covers the directory ACLs (DCSync rights, AdminSDHolder)
 
 ## Repository layout
 
@@ -119,10 +125,22 @@ iam-toolkit/
   threat-model catalogue.
 - **Phase 2 — complete.** Lab validated against a live domain, sample outputs,
   sample audit report, methodology guide. Tagged `v1.0.0`.
-- **Phase 3 — in progress.** Kerberos attack paths, one script per finding.
+- **Phase 3 — in progress.** Attack paths beyond group membership, one script per
+  finding.
   - *Delivered:* `Get-KerberoastableAccounts.ps1`, validated against the rebuilt
     lab on 27 November 2026, with the seed extension and the matching findings in
     the sample report. Tagged `v1.1.0`.
+  - *Delivered:* `Get-CorrelatedRisks.ps1`, cross-report correlation with explicit
+    rules, validated on 28 November 2026. Tagged `v1.3.0`.
+  - *Delivered:* `Get-DangerousAdPermissions.ps1`, validated against the lab on
+    29 November 2026 (baseline 0 rows, 14 rows after the seed's ACL fixtures).
+    Only the replication rights and `WriteDacl` are exercised by the lab; the
+    other rules are covered by unit tests. Tagged `v1.4.0`. Not yet reflected in
+    the sample report.
+  - *Next:* ACL detector v2 — effective rights through `tokenGroups` (rights
+    combined across several groups, with the origin of each) and write access to
+    `msDS-KeyCredentialLink` (shadow credentials); then its report fed into
+    `Get-CorrelatedRisks.ps1`.
   - *Next:* `Get-KerberosDelegations.ps1` — unconstrained, constrained (with and
     without protocol transition) and resource-based constrained delegation, with
     the lab fixtures to match.

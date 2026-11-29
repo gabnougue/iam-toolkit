@@ -18,7 +18,7 @@
     On 5.1, either install a current Pester for the user:
         Install-Module Pester -MinimumVersion 5.0 -Scope CurrentUser -Force -SkipPublisherCheck
     or validate the script by running it on outputs/sample-results/ with
-    -TotalEnabledAccounts 32 and checking the 17 rows (see the Validation status
+    -TotalEnabledAccounts 36 and checking the 17 rows (see the Validation status
     of the script). No ActiveDirectory module, no directory access.
 #>
 
@@ -67,7 +67,7 @@ BeforeAll {
 Describe 'Lab sample results (outputs/sample-results/)' {
     It 'produces the 17 expected rows with the expected rules' {
         $out = Join-Path $TestDrive 'lab.csv'
-        $r = Invoke-Sut @{ TotalEnabledAccounts = 32; OutputPath = $out }
+        $r = Invoke-Sut @{ TotalEnabledAccounts = 36; OutputPath = $out }
         $r.Rows.Count | Should -Be 17
         $map = @{}
         foreach ($row in $r.Rows) { $map[$row.SamAccountName] = '{0}|{1}' -f $row.Severity, $row.RulesTriggered }
@@ -80,7 +80,9 @@ Describe 'Lab sample results (outputs/sample-results/)' {
         $map['svc-modern']      | Should -Be 'Low|R7'
         foreach ($s in 'alopez', 'ccfo', 'pkim', 'rmills', 'svc-monitor') { $map[$s] | Should -Be 'Low|R8' }
         foreach ($s in 'jadams', 'mlefevre', 'labadmin') { $map[$s] | Should -Be 'Info|R10' }
-        ($r.Warnings -join "`n") | Should -Match 'Inactivity criterion ignored: it covers 100\.0 %'
+        # Sample results of 29-Nov-2026: 35 inactive rows, 36 enabled user accounts.
+        ($r.Warnings -join "`n") | Should -Match 'Inactivity criterion ignored: it covers 97\.2 %'
+        ($r.Warnings -join "`n") | Should -Not -Match 'do not describe the same scope'
     }
 }
 
