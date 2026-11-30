@@ -16,7 +16,7 @@ repeatable way to surface identity hygiene issues in an AD domain.
 
 **[Read the sample audit report →](reports/sample-audit-report.md)**
 
-A full audit pass run against the reproducible lab: five severity-graded findings,
+A full audit pass run against the reproducible lab: six severity-graded findings,
 each with the attack mechanism spelled out, a remediation, and an effort estimate.
 The stated limits of the audit are part of the report.
 
@@ -135,8 +135,8 @@ iam-toolkit/
   - *Delivered:* `Get-DangerousAdPermissions.ps1`, validated against the lab on
     29 November 2026 (baseline 0 rows, 14 rows after the seed's ACL fixtures).
     Only the replication rights and `WriteDacl` are exercised by the lab; the
-    other rules are covered by unit tests. Tagged `v1.4.0`. Not yet reflected in
-    the sample report.
+    other rules are covered by unit tests. Tagged `v1.4.0`; the matching finding
+    (F-02) is in the sample report since `v1.4.1`.
   - *Next:* ACL detector v2 — effective rights through `tokenGroups` (rights
     combined across several groups, with the origin of each) and write access to
     `msDS-KeyCredentialLink` (shadow credentials); then its report fed into

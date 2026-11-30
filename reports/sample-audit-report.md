@@ -7,42 +7,55 @@
 
 ## 1. Synthèse
 
-L'audit a porté sur le domaine `lab.local` : 35 comptes utilisateurs, dont 32
-activés, et 13 groupes d'administration, interrogés en lecture seule par quatre
-scripts PowerShell dont les résultats ont ensuite été croisés.
+L'audit a porté sur le domaine `lab.local` : 36 comptes utilisateurs activés, 13
+groupes d'administration, la racine du domaine et AdminSDHolder, interrogés en lecture
+seule par cinq scripts PowerShell de détection dont les résultats ont ensuite été
+croisés.
 
-Cinq écarts ont été retenus, dont un critique. Quatre comptes privilégiés — trois
+Six écarts ont été retenus, dont deux critiques. Quatre comptes privilégiés — trois
 comptes applicatifs et un compte d'administration historique — cumulent des droits
 d'administration du domaine, un mot de passe qui n'expire jamais, et aucune
 authentification depuis leur création. L'un d'eux, `svc-backup`, est en outre exposé
 au Kerberoasting : n'importe quel utilisateur du domaine peut obtenir un ticket
-chiffré avec son mot de passe et le casser hors ligne. Le compte d'administration
-intégré, qui détient l'ensemble des privilèges de la forêt, n'est pas dormant. Un rôle
-de direction porte un privilège d'administration de l'annuaire sans besoin
-opérationnel. Quatre comptes de service sans privilège sont exposés au même
-Kerberoasting, trois d'entre eux avec un chiffrement faible ou non configuré. Enfin,
-cinq comptes sans privilège ont un mot de passe à durée illimitée.
+chiffré avec son mot de passe et le casser hors ligne.
 
-Le risque principal tient en une phrase : la compromission d'un seul des quatre comptes
-du premier finding suffit à donner le contrôle de l'ensemble du domaine. Deux d'entre
-eux y parviennent par une voie indirecte — l'appartenance à `Backup Operators` permet de
-lire la base de l'annuaire et d'en extraire la clé de signature des tickets Kerberos.
-Pour `svc-backup`, la compromission n'exige même pas d'accès préalable particulier : un
-compte ordinaire du domaine suffit pour lancer l'attaque, et la demande de ticket se
-confond avec le trafic Kerberos légitime. Ces quatre comptes sont donc à traiter en
-premier, `svc-backup` en tête, avant toute autre remédiation.
+Deux comptes sans aucune appartenance à un groupe d'administration disposent néanmoins
+d'un contrôle équivalent, par des permissions posées dans l'annuaire : `svc-sync` peut
+répliquer les secrets de tous les comptes du domaine, `hd-legacy` peut réécrire les
+permissions de tous les groupes d'administration. Aucun rapport fondé sur les
+appartenances ne les fait apparaître ; c'est l'audit des permissions qui les révèle.
+
+Le compte d'administration intégré, qui détient l'ensemble des privilèges de la forêt,
+n'est pas dormant. Un rôle de direction porte un privilège d'administration de
+l'annuaire sans besoin opérationnel. Quatre comptes de service sans privilège sont
+exposés au même Kerberoasting, trois d'entre eux avec un chiffrement faible ou non
+configuré. Enfin, cinq comptes sans privilège ont un mot de passe à durée illimitée.
+
+Le risque principal tient à deux voies indépendantes vers le contrôle de l'ensemble du
+domaine. La première passe par les comptes de F-01 : la compromission d'un seul des
+quatre suffit. Deux d'entre eux y parviennent par une voie indirecte — l'appartenance à
+`Backup Operators` permet de lire la base de l'annuaire et d'en extraire la clé de
+signature des tickets Kerberos. Pour `svc-backup`, la compromission n'exige même pas
+d'accès préalable particulier : un compte ordinaire du domaine suffit pour lancer
+l'attaque, et la demande de ticket se confond avec le trafic Kerberos légitime. La
+seconde passe par les permissions de F-02 : la compromission de `svc-sync` ou de
+`hd-legacy` donne le même contrôle, sans qu'aucun groupe d'administration ne soit
+touché. Corriger l'une de ces voies laisse l'autre ouverte. F-01 et F-02 sont donc à
+traiter en premier, avant toute autre remédiation, `svc-backup` en tête de F-01.
 
 ## 2. Périmètre et méthode
 
 **Domaine audité** : `lab.local`, forêt à domaine unique, un contrôleur de domaine,
 niveau fonctionnel Windows Server 2016.
 
-**Objets dans le périmètre** : 35 comptes utilisateurs, dont 32 activés, répartis
-dans 6 unités d'organisation ; 13 groupes d'administration interrogés.
+**Objets dans le périmètre** : 38 comptes créés par le jeu de test et le compte
+d'administration intégré, soit 36 comptes activés, répartis dans 6 unités
+d'organisation ; 13 groupes d'administration interrogés ; pour l'audit des
+permissions, la racine du domaine, AdminSDHolder et ces 13 groupes, soit 15 objets.
 
-**Date d'exécution** : 27 novembre 2026.
+**Date d'exécution** : 29 novembre 2026.
 
-**Outils** : quatre scripts PowerShell de l'IAM Toolkit.
+**Outils** : six scripts PowerShell de l'IAM Toolkit.
 
 | Script | Ce qu'il interroge |
 |---|---|
@@ -50,15 +63,20 @@ dans 6 unités d'organisation ; 13 groupes d'administration interrogés.
 | `Get-PrivilegedUsers.ps1` | Membres directs et imbriqués des groupes d'administration |
 | `Get-PasswordNeverExpires.ps1` | Comptes portant le drapeau `DONT_EXPIRE_PASSWORD` |
 | `Get-KerberoastableAccounts.ps1` | Comptes utilisateurs portant un SPN, avec les types de chiffrement Kerberos qu'ils acceptent |
+| `Get-DangerousAdPermissions.ps1` | Permissions dangereuses sur la racine du domaine, AdminSDHolder et les groupes d'administration, y compris ce que SDProp recopie |
+| `Get-CorrelatedRisks.ps1` | Croisement des quatre rapports de comptes selon des règles explicites |
 
-Aucun de ces scripts ne modifie l'annuaire : ils lisent des attributs LDAP et
-produisent des fichiers CSV. L'exposition au Kerberoasting est déduite de la
-configuration des comptes. Elle a été complétée par un contrôle défensif, sans
-cassage : des tickets de service ont été demandés avec le client Windows standard,
-et leur type de chiffrement a été lu (voir section 5).
+Aucun de ces scripts ne modifie l'annuaire : les cinq scripts de détection lisent des
+attributs LDAP et les descripteurs de sécurité, et produisent des fichiers CSV ;
+`Get-CorrelatedRisks.ps1` ne lit que ces fichiers. L'exposition au Kerberoasting est
+déduite de la configuration des comptes. Elle a été complétée par un contrôle
+défensif, sans cassage : des tickets de service ont été demandés avec le client
+Windows standard, et leur type de chiffrement a été lu (voir section 5).
 
-Les quatre rapports sont ensuite croisés sur le `SamAccountName`. Ce croisement
-est le cœur de la démarche : un compte qui apparaît dans un seul rapport est
+Les quatre rapports de comptes sont ensuite croisés sur le `SamAccountName` par
+`Get-CorrelatedRisks.ps1`. Le rapport des permissions n'est pas encore intégré à ce
+croisement automatique : il a été rapproché manuellement des quatre autres. Ce
+croisement est le cœur de la démarche : un compte qui apparaît dans un seul rapport est
 un écart de configuration, un compte qui apparaît dans plusieurs est un chemin
 de compromission. C'est lui qui détermine la sévérité et l'ordre de priorité
 des remédiations.
@@ -68,10 +86,11 @@ des remédiations.
 | ID | Intitulé | Sévérité | Comptes |
 |---|---|---|---|
 | F-01 | Comptes privilégiés à mot de passe permanent, jamais authentifiés — dont un exposé au Kerberoasting en RC4 | Critique | 4 |
-| F-02 | Compte d'administration intégré non dormant | Élevé | 1 |
-| F-03 | Privilège d'administration d'annuaire sur un rôle métier | Moyen | 1 |
-| F-04 | Comptes de service non privilégiés exposés au Kerberoasting | Moyen | 4 (dont 1 Faible) |
-| F-05 | Mot de passe permanent sur des comptes non privilégiés | Faible | 5 |
+| F-02 | Droits d'administration du domaine accordés par des permissions | Critique | 3 (dont 1 Moyen) |
+| F-03 | Compte d'administration intégré non dormant | Élevé | 1 |
+| F-04 | Privilège d'administration d'annuaire sur un rôle métier | Moyen | 1 |
+| F-05 | Comptes de service non privilégiés exposés au Kerberoasting | Moyen | 4 (dont 1 Faible) |
+| F-06 | Mot de passe permanent sur des comptes non privilégiés | Faible | 5 |
 
 ## 4. Findings détaillés
 
@@ -111,13 +130,13 @@ L'absence totale d'authentification aggrave le constat plutôt qu'elle ne
 l'atténue : aucun usage légitime n'est constaté, et une utilisation illégitime ne
 serait remarquée par personne.
 
-`svc-backup` est le seul compte du domaine présent dans les quatre rapports : il
-porte en plus un nom de principal de service (SPN) et n'accepte que le chiffrement
-RC4.
+`svc-backup` est le seul compte du domaine présent dans les quatre rapports de
+comptes : il porte en plus un nom de principal de service (SPN) et n'accepte que le
+chiffrement RC4.
 
 ```csv
 "Severity","SamAccountName","DisplayName","ServicePrincipalName","EncryptionType","SupportedEncryptionTypesRaw","PasswordAge","PasswordLastSet","AdminCount","Enabled","OU","DistinguishedName"
-"Critical","svc-backup","svc-backup","MSSQLSvc/bkp-sql01.lab.local:1433","RC4","4","0","2026-11-27 12:08:02","1","True","OU=Service Accounts,DC=lab,DC=local","CN=svc-backup,OU=Service Accounts,DC=lab,DC=local"
+"Critical","svc-backup","svc-backup","MSSQLSvc/bkp-sql01.lab.local:1433","RC4","4","2","2026-11-27 12:08:02","1","True","OU=Service Accounts,DC=lab,DC=local","CN=svc-backup,OU=Service Accounts,DC=lab,DC=local"
 ```
 
 Un SPN permet à n'importe quel utilisateur authentifié du domaine de demander au
@@ -161,7 +180,79 @@ déclencherait sur chaque accès légitime.
 **Effort estimé** : de quelques heures pour une désactivation à plusieurs jours
 par compte lorsqu'une dépendance applicative doit être identifiée et testée.
 
-### F-02 — Compte d'administration intégré non dormant (Élevé)
+### F-02 — Droits d'administration du domaine accordés par des permissions, hors de toute appartenance (Critique)
+
+Trois comptes détiennent des droits sensibles posés directement dans les listes de
+contrôle d'accès de l'annuaire. Aucun n'est membre d'un groupe d'administration : ils
+n'apparaissent ni dans `privileged-users.csv`, ni dans `correlated-risks.csv`, où ils
+ne déclenchent aucune règle. Seul `dangerous-ad-permissions.csv` les fait apparaître.
+
+| SamAccountName | Objet visé | Droit | Origine | Sévérité |
+|---|---|---|---|---|
+| `svc-sync` | Racine du domaine | `DS-Replication-Get-Changes` et `DS-Replication-Get-Changes-All` | Directe | Critique |
+| `hd-legacy` | AdminSDHolder | `WriteDacl` | Directe | Critique |
+| `hd-legacy` | 10 groupes protégés (Domain Admins, Enterprise Admins, Administrators…) | `WriteDacl` | Recopié depuis AdminSDHolder | Critique |
+| `svc-dirsync` | Racine du domaine | `DS-Replication-Get-Changes` seul | Directe | Moyen |
+
+**`svc-sync` peut répliquer les secrets du domaine.** Ces deux droits, réunis sur la
+racine du domaine, sont ceux qu'un contrôleur de domaine utilise pour se synchroniser
+avec ses pairs. Le compte qui les détient peut demander une copie des condensats de mot
+de passe de tous les comptes, `krbtgt` compris, sans toucher au contrôleur ni à sa
+base : la demande passe par le protocole de réplication normal. Avec le condensat de
+`krbtgt`, il peut forger des tickets valides pour n'importe quel utilisateur. Ce couple
+de droits équivaut donc à `Domain Admins`. Il existe des usages légitimes : l'outil de
+synchronisation d'identités vers le cloud (Entra Connect) en a besoin pour synchroniser
+les condensats. Ces comptes sont alors aussi sensibles qu'un administrateur du domaine,
+et doivent être traités comme tels.
+
+**`hd-legacy` contrôle les permissions de tous les groupes d'administration.**
+AdminSDHolder est le modèle de permissions des objets protégés : toutes les 60 minutes,
+le processus SDProp le recopie sur les groupes d'administration et sur leurs membres,
+en écrasant leurs permissions. Le droit `WriteDacl` posé sur ce modèle se retrouve
+ainsi sur Domain Admins et les neuf autres groupes protégés. Avec ce droit, `hd-legacy`
+peut s'accorder celui de modifier les membres de `Domain Admins`, puis s'y ajouter.
+C'est aussi un mécanisme de persistance : supprimer l'entrée sur un groupe ne sert à
+rien, SDProp la rétablit au passage suivant. Le nom du compte suggère un droit accordé
+à une ancienne équipe de support pour un besoin ponctuel, puis oublié.
+
+**`svc-dirsync` est à un droit d'une réplication complète.**
+`DS-Replication-Get-Changes` seul permet de lire tout l'annuaire par réplication, sans
+les secrets. C'est une exposition de données, pas encore une compromission du domaine,
+d'où la sévérité moyenne. Mais il suffit que ce compte obtienne le second droit,
+directement ou par un groupe dont il est membre, pour rejoindre le cas de `svc-sync`.
+L'outillage actuel ne résout pas les droits obtenus par appartenance à un groupe (voir
+section 5).
+
+Ces comptes illustrent la limite d'un audit fondé sur les seules appartenances :
+contrôler le domaine n'exige pas d'être membre d'un groupe d'administration.
+
+**Remédiation.**
+
+Pour `hd-legacy`, d'abord : retirer l'entrée **sur AdminSDHolder**, puis vérifier,
+après le passage suivant de SDProp, qu'elle a disparu des groupes protégés. La retirer
+sur les groupes seuls ne tient pas. Établir ensuite quand et depuis quel contrôleur la
+modification a été faite (`repadmin /showobjmeta` sur AdminSDHolder, attribut
+`nTSecurityDescriptor`), et vérifier si le droit a servi : historique des appartenances
+de `Domain Admins` et des autres groupes protégés, journaux de modification d'objets si
+l'audit est activé.
+
+Pour `svc-sync` : identifier le service qui utilise ce compte. S'il n'y en a pas,
+retirer les deux entrées sur la racine du domaine. S'il s'agit d'un outil de
+synchronisation légitime, le traiter comme un compte d'administration du domaine : mot
+de passe long et renouvelé, connexion limitée au serveur de synchronisation, et ce
+serveur protégé au même niveau qu'un contrôleur de domaine. Une demande de réplication
+émise depuis une machine qui n'est ni un contrôleur ni ce serveur est alors une
+anomalie à alerter (événement 4662 portant les identifiants des droits de réplication,
+si l'audit de l'accès au service d'annuaire est activé).
+
+Pour `svc-dirsync` : identifier l'usage du droit. Le retirer s'il n'est plus utilisé.
+S'il l'est, vérifier qu'aucun groupe ne lui accorde le second droit.
+
+**Effort estimé** : une heure pour retirer les entrées. Plusieurs jours si une
+dépendance de synchronisation doit être identifiée, ou si l'enquête sur l'usage de
+`hd-legacy` révèle une utilisation.
+
+### F-03 — Compte d'administration intégré non dormant (Élevé)
 
 Le compte `labadmin` est membre des cinq groupes d'administration de la forêt et
 présente une authentification enregistrée.
@@ -195,7 +286,7 @@ authentification — une règle de détection d'une ligne dans le SIEM suffit.
 **Note.** Ce constat ne provient pas du jeu de données de test : il a été
 découvert dans l'état réel du domaine.
 
-### F-03 — Privilège d'administration d'annuaire sur un rôle métier (Moyen)
+### F-04 — Privilège d'administration d'annuaire sur un rôle métier (Moyen)
 
 Le compte `aceo` — nom complet « Alex CEO », situé dans l'unité d'organisation
 `Management` — est membre direct du groupe `Account Operators`.
@@ -221,7 +312,7 @@ nécessaire. Sans ce second temps, le droit sera réaccordé par la même voie.
 
 **Effort estimé** : quelques heures.
 
-### F-04 — Comptes de service non privilégiés exposés au Kerberoasting (Moyen)
+### F-05 — Comptes de service non privilégiés exposés au Kerberoasting (Moyen)
 
 Quatre comptes de service sans appartenance à un groupe d'administration portent un
 SPN. Ils sont exposés au même mécanisme que `svc-backup` (voir F-01) : n'importe quel
@@ -237,10 +328,10 @@ mot de passe hors ligne.
 
 ```csv
 "Severity","SamAccountName","DisplayName","ServicePrincipalName","EncryptionType","SupportedEncryptionTypesRaw","PasswordAge","PasswordLastSet","AdminCount","Enabled","OU","DistinguishedName"
-"Medium","svc-default","svc-default","HTTP/legacy-app.lab.local","NotConfigured",,"0","2026-11-27 12:08:03",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-default,OU=Service Accounts,DC=lab,DC=local"
-"Medium","svc-mixed","svc-mixed","MSSQLSvc/app-sql01.lab.local:1433","RC4+AES","28","0","2026-11-27 12:08:03",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-mixed,OU=Service Accounts,DC=lab,DC=local"
-"Medium","svc-web","svc-web","HTTP/intranet.lab.local","RC4","4","0","2026-11-27 12:08:03",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-web,OU=Service Accounts,DC=lab,DC=local"
-"Low","svc-modern","svc-modern","HTTP/portal.lab.local","AES","24","0","2026-11-27 12:08:03",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-modern,OU=Service Accounts,DC=lab,DC=local"
+"Medium","svc-default","svc-default","HTTP/legacy-app.lab.local","NotConfigured",,"2","2026-11-27 12:08:03",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-default,OU=Service Accounts,DC=lab,DC=local"
+"Medium","svc-mixed","svc-mixed","MSSQLSvc/app-sql01.lab.local:1433","RC4+AES","28","2","2026-11-27 12:08:03",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-mixed,OU=Service Accounts,DC=lab,DC=local"
+"Medium","svc-web","svc-web","HTTP/intranet.lab.local","RC4","4","2","2026-11-27 12:08:03",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-web,OU=Service Accounts,DC=lab,DC=local"
+"Low","svc-modern","svc-modern","HTTP/portal.lab.local","AES","24","2","2026-11-27 12:08:03",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-modern,OU=Service Accounts,DC=lab,DC=local"
 ```
 
 Le chiffrement accepté fixe le coût de l'attaque :
@@ -288,7 +379,7 @@ Pour `svc-modern`, déjà en AES seul, seule la robustesse du mot de passe reste
 **Effort estimé** : quelques heures par compte pour le retrait d'un SPN ou la
 bascule AES, davantage lorsqu'une dépendance applicative doit être testée.
 
-### F-05 — Mot de passe permanent sur des comptes non privilégiés (Faible)
+### F-06 — Mot de passe permanent sur des comptes non privilégiés (Faible)
 
 Cinq comptes sans appartenance à un groupe d'administration portent le drapeau
 `PasswordNeverExpires`.
@@ -316,14 +407,31 @@ réellement justifié.
 
 ## 5. Limites de l'audit
 
-**L'inactivité n'est pas mesurable sur ce périmètre.** Les 32 comptes activés
-remontent tous comme jamais authentifiés, et tous ont été créés le même jour. Un
-critère qui correspond à la totalité du périmètre ne discrimine rien : ce n'est
-pas le signe d'un parc dormant, mais celui d'une donnée d'annuaire non
-exploitable ici. L'inactivité réelle doit être établie à partir des événements
-d'authentification collectés par le SIEM, et non des attributs d'annuaire. Ce
-constat explique pourquoi aucun finding de ce rapport ne repose sur l'inactivité
-seule.
+**L'inactivité n'est pas mesurable sur ce périmètre.** Les 35 comptes activés du jeu
+de test remontent tous comme jamais authentifiés ; seul le compte d'administration
+intégré s'est authentifié. Le critère couvre 35 comptes sur 36 (97 %), tous créés
+moins de trois jours avant l'audit. Un critère qui correspond à la quasi-totalité du
+périmètre ne discrimine rien : ce n'est pas le signe d'un parc dormant, mais celui
+d'une donnée d'annuaire non exploitable ici. L'inactivité réelle doit être établie à
+partir des événements d'authentification collectés par le SIEM, et non des attributs
+d'annuaire. Ce constat explique pourquoi aucun finding de ce rapport ne repose sur
+l'inactivité seule.
+
+**L'audit des permissions porte sur quinze objets** : la racine du domaine,
+AdminSDHolder et les treize groupes audités. Les unités d'organisation, les objets de
+stratégie de groupe, les comptes protégés eux-mêmes et les modèles de certificats ne
+sont pas couverts. SDProp recopie aussi AdminSDHolder sur les comptes membres des
+groupes protégés : l'entrée de `hd-legacy` y est très probablement présente, mais n'a
+pas été mesurée.
+
+**Les droits obtenus par appartenance à un groupe ne sont pas résolus.** Un droit
+accordé à un groupe dont un compte est membre n'est pas rattaché à ce compte. Cette
+résolution est prévue dans une itération ultérieure.
+
+**Seuls deux types de droits ont été exercés sur un annuaire réel.** En laboratoire,
+seuls les droits de réplication et `WriteDacl` ont été mesurés ; les autres droits
+détectés (contrôle total, écriture des membres, réinitialisation de mot de passe,
+propriétaire inattendu) ne sont couverts que par les tests unitaires.
 
 **Les délégations Kerberos ne sont pas couvertes.** Délégations non contraintes,
 délégation contrainte avec transition de protocole et délégation basée sur les
@@ -358,9 +466,12 @@ réel. Le raisonnement des findings porte sur le drapeau
 .\scripts\powershell\Get-PrivilegedUsers.ps1 -OutputPath .\outputs\sample-results\privileged-users.csv
 .\scripts\powershell\Get-PasswordNeverExpires.ps1 -OutputPath .\outputs\sample-results\password-never-expires.csv
 .\scripts\powershell\Get-KerberoastableAccounts.ps1 -OutputPath .\outputs\sample-results\kerberoastable-accounts.csv
+.\scripts\powershell\Get-DangerousAdPermissions.ps1 -OutputPath .\outputs\sample-results\dangerous-ad-permissions.csv
+.\scripts\powershell\Get-CorrelatedRisks.ps1 -TotalEnabledAccounts 36 -OutputPath .\outputs\sample-results\correlated-risks.csv
 ```
 
 ## Annexe B — Données brutes
 
-Les quatre fichiers CSV complets sont disponibles dans
+Les six fichiers CSV complets (cinq rapports de détection et le croisement) sont
+disponibles dans
 [`outputs/sample-results/`](../outputs/sample-results/).
