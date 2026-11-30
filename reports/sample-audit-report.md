@@ -25,11 +25,11 @@ répliquer les secrets de tous les comptes du domaine, `hd-legacy` peut réécri
 permissions de tous les groupes d'administration. Aucun rapport fondé sur les
 appartenances ne les fait apparaître ; c'est l'audit des permissions qui les révèle.
 
-Le compte d'administration intégré, qui détient l'ensemble des privilèges de la forêt, n'est pas dormant. Un rôle
-de direction porte un privilège d'administration de l'annuaire sans besoin
-opérationnel. Quatre comptes de service sans privilège sont exposés au même
-Kerberoasting, trois d'entre eux avec un chiffrement faible ou non configuré. Enfin,
-cinq comptes sans privilège ont un mot de passe à durée illimitée.
+Le compte d'administration intégré, qui détient l'ensemble des privilèges de la forêt,
+n'est pas dormant. Un rôle de direction porte un privilège d'administration de
+l'annuaire sans besoin opérationnel. Quatre comptes de service sans privilège sont
+exposés au même Kerberoasting, trois d'entre eux avec un chiffrement faible ou non
+configuré. Enfin, cinq comptes sans privilège ont un mot de passe à durée illimitée.
 
 Le risque principal tient à deux voies indépendantes vers le contrôle de l'ensemble du
 domaine. La première passe par les comptes de F-01 : la compromission d'un seul des
@@ -68,10 +68,10 @@ permissions, la racine du domaine, AdminSDHolder et ces 13 groupes, soit 15 obje
 
 Aucun de ces scripts ne modifie l'annuaire : les cinq scripts de détection lisent des
 attributs LDAP et les descripteurs de sécurité, et produisent des fichiers CSV ;
-`Get-CorrelatedRisks.ps1` ne lit que ces fichiers. L'exposition au Kerberoasting est déduite de la
-configuration des comptes. Elle a été complétée par un contrôle défensif, sans
-cassage : des tickets de service ont été demandés avec le client Windows standard,
-et leur type de chiffrement a été lu (voir section 5).
+`Get-CorrelatedRisks.ps1` ne lit que ces fichiers. L'exposition au Kerberoasting est
+déduite de la configuration des comptes. Elle a été complétée par un contrôle
+défensif, sans cassage : des tickets de service ont été demandés avec le client
+Windows standard, et leur type de chiffrement a été lu (voir section 5).
 
 Les quatre rapports de comptes sont ensuite croisés sur le `SamAccountName` par
 `Get-CorrelatedRisks.ps1`. Le rapport des permissions n'est pas encore intégré à ce
@@ -130,9 +130,9 @@ L'absence totale d'authentification aggrave le constat plutôt qu'elle ne
 l'atténue : aucun usage légitime n'est constaté, et une utilisation illégitime ne
 serait remarquée par personne.
 
-`svc-backup` est le seul compte du domaine présent dans les quatre rapports de comptes : il
-porte en plus un nom de principal de service (SPN) et n'accepte que le chiffrement
-RC4.
+`svc-backup` est le seul compte du domaine présent dans les quatre rapports de
+comptes : il porte en plus un nom de principal de service (SPN) et n'accepte que le
+chiffrement RC4.
 
 ```csv
 "Severity","SamAccountName","DisplayName","ServicePrincipalName","EncryptionType","SupportedEncryptionTypesRaw","PasswordAge","PasswordLastSet","AdminCount","Enabled","OU","DistinguishedName"
@@ -184,8 +184,8 @@ par compte lorsqu'une dépendance applicative doit être identifiée et testée.
 
 Trois comptes détiennent des droits sensibles posés directement dans les listes de
 contrôle d'accès de l'annuaire. Aucun n'est membre d'un groupe d'administration : ils
-n'apparaissent pas dans `privileged-users.csv`, et la corrélation les classe sans
-privilège. Seul `dangerous-ad-permissions.csv` les fait apparaître.
+n'apparaissent ni dans `privileged-users.csv`, ni dans `correlated-risks.csv`, où ils
+ne déclenchent aucune règle. Seul `dangerous-ad-permissions.csv` les fait apparaître.
 
 | SamAccountName | Objet visé | Droit | Origine | Sévérité |
 |---|---|---|---|---|
@@ -411,11 +411,11 @@ réellement justifié.
 de test remontent tous comme jamais authentifiés ; seul le compte d'administration
 intégré s'est authentifié. Le critère couvre 35 comptes sur 36 (97 %), tous créés
 moins de trois jours avant l'audit. Un critère qui correspond à la quasi-totalité du
-périmètre ne discrimine rien : ce n'est pas le signe d'un parc dormant, mais celui d'une donnée d'annuaire non
-exploitable ici. L'inactivité réelle doit être établie à partir des événements
-d'authentification collectés par le SIEM, et non des attributs d'annuaire. Ce
-constat explique pourquoi aucun finding de ce rapport ne repose sur l'inactivité
-seule.
+périmètre ne discrimine rien : ce n'est pas le signe d'un parc dormant, mais celui
+d'une donnée d'annuaire non exploitable ici. L'inactivité réelle doit être établie à
+partir des événements d'authentification collectés par le SIEM, et non des attributs
+d'annuaire. Ce constat explique pourquoi aucun finding de ce rapport ne repose sur
+l'inactivité seule.
 
 **L'audit des permissions porte sur quinze objets** : la racine du domaine,
 AdminSDHolder et les treize groupes audités. Les unités d'organisation, les objets de
