@@ -173,9 +173,14 @@ plus à un service en exploitation. S'il est utilisé, restreindre le compte à 
 une valeur aléatoire d'au moins 25 caractères, ce qui génère ses clés AES. Cette
 bascule rend aussi l'attaque détectable : une fois le compte passé en AES, ses
 tickets légitimes sont chiffrés en AES, et une demande de ticket RC4 à son nom
-devient une anomalie. Une alerte sur l'événement 4769 portant le type de chiffrement
-`0x17` (RC4) pour ce compte n'a de sens qu'après la bascule : avant, elle se
-déclencherait sur chaque accès légitime.
+devient une anomalie. Le contrôleur refuse alors de délivrer un ticket RC4 : la
+demande apparaît comme un événement 4769 en échec, avec le code `0xE`
+(`KDC_ERR_ETYPE_NOTSUPP`). L'alerte doit porter sur ce code d'échec pour ce compte, en
+plus du type de chiffrement `0x17` (RC4) sur un ticket délivré ; elle suppose que
+l'audit des échecs soit activé sur la sous-catégorie « Opérations de ticket du
+service Kerberos ». L'alerte sur `0x17` n'a de sens qu'après la bascule : avant, elle
+se déclencherait sur chaque accès légitime. Le refus `0xE` n'a pas été mesuré sur le
+lab : aucun client n'y a demandé un ticket RC4 seul (voir section 5).
 
 **Effort estimé** : de quelques heures pour une désactivation à plusieurs jours
 par compte lorsqu'une dépendance applicative doit être identifiée et testée.
