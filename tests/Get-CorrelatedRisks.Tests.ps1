@@ -7,8 +7,11 @@
     exercise: R3 (discriminating inactivity), R4 (privileged AES-only SPN), R9
     (adminCount orphan), a missing input CSV, header-only inputs (zero findings,
     read as False / None, never Unknown), the inactivity ratio at 0 rows,
-    TotalEnabledAccounts omitted, plus case-insensitive account matching. The lab
-    case itself (17 rows) is checked against outputs/sample-results/.
+    TotalEnabledAccounts omitted, plus case-insensitive account matching.
+    PrivilegeLevel by GroupSid: the SID -> privilege table, localised group names,
+    the fallback on GroupName (with its warning) for a CSV without the GroupSid
+    column. The lab case itself (17 rows) is checked against
+    outputs/sample-results/.
 
     Run from the repository root:
         Invoke-Pester ./tests/Get-CorrelatedRisks.Tests.ps1 -Output Detailed
@@ -84,6 +87,107 @@ Describe 'Lab sample results (outputs/sample-results/)' {
         # Sample results of 29-Nov-2026: 35 inactive rows, 36 enabled user accounts.
         ($r.Warnings -join "`n") | Should -Match 'Inactivity criterion ignored: it covers 97\.2 %'
         ($r.Warnings -join "`n") | Should -Not -Match 'do not describe the same scope'
+        # The sample results predate the GroupSid column: classification by name.
+        ($r.Warnings -join "`n") | Should -Match 'GroupSid column missing: classification by name, unreliable on non-English domains'
+    }
+}
+
+Describe 'PrivilegeLevel by GroupSid' {
+    BeforeAll {
+        $script:PrivSidHeader = '"SamAccountName","MemberSid","DisplayName","GroupName","GroupSid","MembershipType","MembershipPaths","PathCount","ObjectClass","Enabled","AdminCount","DistinguishedName"'
+        function New-PrivSidRow { param($Sam, $Group, $Sid) '"{0}","S-1-5-21-9-9-9-1001","{0}","{1}","{2}","Direct","Direct","1","user","True","1","CN={0},DC=t,DC=local"' -f $Sam, $Group, $Sid }
+        # Fixture with the v1.5 privileged-users.csv header (GroupSid present).
+        function New-SidFixture {
+            param([string]$Name, [string[]]$Priv)
+            $f = New-Fixture -Name $Name
+            Set-Content -LiteralPath $f.PrivilegedCsv -Value (@($PrivSidHeader) + $Priv)
+            return $f
+        }
+    }
+
+    It 'maps <Sid> to <Tier> whatever the group name' -ForEach @(
+        @{ Sid = 'S-1-5-32-544';            Tier = 'DomainEquivalent' }   # Administrators
+        @{ Sid = 'S-1-5-32-548';            Tier = 'Operator' }           # Account Operators
+        @{ Sid = 'S-1-5-32-549';            Tier = 'DomainEquivalent' }   # Server Operators
+        @{ Sid = 'S-1-5-32-550';            Tier = 'DomainEquivalent' }   # Print Operators
+        @{ Sid = 'S-1-5-32-551';            Tier = 'DomainEquivalent' }   # Backup Operators
+        @{ Sid = 'S-1-5-21-11-22-33-512';   Tier = 'DomainEquivalent' }   # Domain Admins
+        @{ Sid = 'S-1-5-21-11-22-33-517';   Tier = 'Operator' }           # Cert Publishers
+        @{ Sid = 'S-1-5-21-11-22-33-518';   Tier = 'DomainEquivalent' }   # Schema Admins
+        @{ Sid = 'S-1-5-21-11-22-33-519';   Tier = 'DomainEquivalent' }   # Enterprise Admins
+        @{ Sid = 'S-1-5-21-11-22-33-520';   Tier = 'Operator' }           # Group Policy Creator Owners
+        @{ Sid = 'S-1-5-21-11-22-33-526';   Tier = 'DomainEquivalent' }   # Key Admins
+        @{ Sid = 'S-1-5-21-11-22-33-527';   Tier = 'DomainEquivalent' }   # Enterprise Key Admins
+    ) {
+        $f = New-SidFixture -Name ('sid' + ($Sid -replace '\W', '')) -Priv (New-PrivSidRow 'acct' 'Groupe localise' $Sid)
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $r.Rows.Count | Should -Be 1
+        $r.Rows[0].PrivilegeLevel | Should -Be $Tier
+        $all = $r.Warnings -join "`n"
+        $all | Should -Not -Match 'GroupSid column missing'
+        $all | Should -Not -Match 'not in the privilege table'
+    }
+
+    It 'grades localised names by SID: Admins du domaine (512) DomainEquivalent, Operateurs de sauvegarde (551) R2' {
+        $f = New-SidFixture -Name 'localised' -Priv @(
+            (New-PrivSidRow 'jadams'  'Admins du domaine'        'S-1-5-21-1-2-3-512'),
+            (New-PrivSidRow 'svc-sql' 'Operateurs de sauvegarde' 'S-1-5-32-551'))
+        Set-Content -LiteralPath $f.PneCsv -Value @($PneHeader, (New-PneRow 'svc-sql' '1'))
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $map = @{}
+        foreach ($row in $r.Rows) { $map[$row.SamAccountName] = $row }
+        $map['jadams'].PrivilegeLevel    | Should -Be 'DomainEquivalent'
+        $map['jadams'].RulesTriggered    | Should -Be 'R10'
+        $map['jadams'].PrivilegedGroups  | Should -BeExactly 'Admins du domaine'
+        $map['svc-sql'].RulesTriggered   | Should -Be 'R2'
+        $map['svc-sql'].Severity         | Should -Be 'Critical'
+    }
+
+    It 'classifies DnsAdmins by name: it has no fixed RID' {
+        $f = New-SidFixture -Name 'dnsadmins' -Priv (New-PrivSidRow 'dnsop' 'DnsAdmins' 'S-1-5-21-1-2-3-1101')
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $r.Rows[0].PrivilegeLevel | Should -Be 'DomainEquivalent'
+        ($r.Warnings -join "`n") | Should -Not -Match 'not in the privilege table'
+    }
+
+    It 'does not trust an English name carried by an unknown SID: Operator, with a warning' {
+        $f = New-SidFixture -Name 'fakeda' -Priv (New-PrivSidRow 'x' 'Domain Admins' 'S-1-5-21-1-2-3-1500')
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $r.Rows[0].PrivilegeLevel | Should -Be 'Operator'
+        ($r.Warnings -join "`n") | Should -Match "group 'Domain Admins \(S-1-5-21-1-2-3-1500\)' is not in the privilege table"
+    }
+
+    It 'falls back on the name, with a warning, for a row whose GroupSid is empty' {
+        $f = New-SidFixture -Name 'emptysid' -Priv (New-PrivSidRow 'jadams' 'Domain Admins' '')
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $r.Rows[0].PrivilegeLevel | Should -Be 'DomainEquivalent'
+        ($r.Warnings -join "`n") | Should -Match "empty GroupSid on group 'Domain Admins' - classified by name"
+    }
+}
+
+Describe 'PrivilegeLevel without the GroupSid column (CSV of v1.4.1 and earlier)' {
+    It 'classifies by GroupName and warns once' {
+        $f = New-Fixture -Name 'oldcsv' -Priv @((New-PrivRow 'jadams' 'Domain Admins'), (New-PrivRow 'aceo' 'Account Operators'))
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $map = @{}
+        foreach ($row in $r.Rows) { $map[$row.SamAccountName] = $row.PrivilegeLevel }
+        $map['jadams'] | Should -Be 'DomainEquivalent'
+        $map['aceo']   | Should -Be 'Operator'
+        $hits = @($r.Warnings | Where-Object { $_ -match 'GroupSid column missing: classification by name, unreliable on non-English domains' })
+        $hits.Count | Should -Be 1
+    }
+
+    It 'shows why it is unreliable: a localised name falls to the unknown-group default' {
+        $f = New-Fixture -Name 'oldcsv-fr' -Priv (New-PrivRow 'jadams' 'Admins du domaine')
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $r.Rows[0].PrivilegeLevel | Should -Be 'Operator'
+        ($r.Warnings -join "`n") | Should -Match "group 'Admins du domaine' is not in the privilege table"
+    }
+
+    It 'does not warn about GroupSid on a header-only privileged CSV (nothing to classify)' {
+        $f = New-Fixture -Name 'oldcsv-empty' -Kerb (New-KerbRow 'svc-x' 'RC4')
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        ($r.Warnings -join "`n") | Should -Not -Match 'GroupSid column missing'
     }
 }
 

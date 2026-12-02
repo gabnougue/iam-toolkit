@@ -773,6 +773,100 @@ every membership-based control misses.
 
 ---
 
+## Scenario 17 — Localised Domain Controller (Group Names Not in English)
+
+**Status**: written December 2026, **not yet run on the lab**. Every value below is
+expected, not measured. The "computed" values were obtained by applying the renaming
+to the 29-Nov-2026 sample results and running `Get-CorrelatedRisks.ps1` on them.
+
+**Personas**: no new account. The scenario renames two existing groups with
+`lab/Set-LabLocalizedGroupNames.ps1`:
+
+| SID                        | English name       | Lab name (simulated French DC) |
+|----------------------------|--------------------|--------------------------------|
+| `<domain SID>-512`         | `Domain Admins`    | `Admins du domaine`            |
+| `S-1-5-32-551`             | `Backup Operators` | `Operateurs de sauvegarde`     |
+
+Both `sAMAccountName` and CN are renamed, in ASCII (the real French name carries an
+accent, which the repository keeps out of `.ps1` files). Nothing else changes:
+memberships, ACLs and AdminSDHolder are untouched.
+
+**Real-world context**: a Windows Server installed in French, Spanish or German
+creates its built-in groups under localised names. Public-sector and mid-market
+estates in France routinely run French DCs. A tool that looks groups up by their
+English name finds nothing there — and says nothing.
+
+**Threat model**: not an attack, an audit blind spot. Up to v1.4.1,
+`Get-PrivilegedUsers.ps1` called `Get-ADGroup -Identity 'Domain Admins'`; on a
+localised DC the call fails, the script warns and skips the group, and the report
+looks complete. Every downstream conclusion built on it — correlation included — is
+then wrong in the reassuring direction.
+
+**Procedure** (prerequisite: lab seeded, SDProp forced, Step 11 of lab-setup.md done):
+
+1. **Non-regression, English names, fixed script.** Run `Get-PrivilegedUsers.ps1`.
+   Expected: 16 rows, identical to the 29-Nov-2026 sample on SamAccountName /
+   GroupName / MembershipType / AdminCount (snippet in the script's `.NOTES`), plus
+   the two new columns: `GroupSid` filled on every row (`S-1-5-32-5xx` or
+   `S-1-5-21-...-RID`), `MemberSid` filled, ending in `-500` on the five `labadmin`
+   rows.
+2. **Localise.** `.\lab\Set-LabLocalizedGroupNames.ps1` → `Renamed = 2`. Run it
+   again → `Renamed = 0`, `Unchanged = 2`.
+3. **Before the fix.** Run the v1.4.1 script:
+   ```powershell
+   git show v1.4.1:scripts/powershell/Get-PrivilegedUsers.ps1 | Set-Content $env:TEMP\Get-PrivilegedUsers-v141.ps1
+   & $env:TEMP\Get-PrivilegedUsers-v141.ps1 -OutputPath .\outputs\privileged-v141-localised.csv
+   ```
+   Expected: two warnings, `Group 'Domain Admins' not found` and `Group 'Backup
+   Operators' not found`; **9 rows instead of 16** — the 5 Domain Admins rows and the
+   2 Backup Operators rows are gone. The 5 Administrators rows that go through Domain
+   Admins remain, with `MembershipPaths = via Admins du domaine`: the privilege is
+   still visible as nested, which makes the loss easier to miss.
+   Correlation on that CSV (computed): still 17 rows, but **2 Critical instead of
+   4**: `svc-sql` and `sysadmin-legacy` fall from Critical (R2) to Low (R8 + R9).
+   They are members of Backup Operators only, so their privilege disappears and
+   their `AdminCount = 1` turns them into "orphans". `svc-backup` and `svc-legacy`
+   stay Critical through their nested Administrators rows.
+4. **After the fix.** Run the current `Get-PrivilegedUsers.ps1`. Expected: no
+   group-not-found warning; **16 rows**, the same as step 1 except:
+   - `GroupName` is `Admins du domaine` on the 5 Domain Admins rows and `Operateurs de
+     sauvegarde` on the 2 Backup Operators rows;
+   - `MembershipPaths` reads `Admins du domaine` instead of `Domain Admins` on the 5
+     Administrators rows that go through it (`jadams`, `mlefevre`, `svc-backup`,
+     `svc-legacy`, `labadmin`);
+   - `GroupSid` and `MemberSid` are identical to step 1.
+   Check, mapping the two names back:
+   ```powershell
+   $map = @{ 'Admins du domaine' = 'Domain Admins'; 'Operateurs de sauvegarde' = 'Backup Operators' }
+   $key = { '{0}|{1}|{2}|{3}|{4}' -f $_.SamAccountName, $(if ($map[$_.GroupName]) { $map[$_.GroupName] } else { $_.GroupName }), $_.MembershipType, $_.AdminCount, $_.PathCount }
+   $old = Import-Csv .\outputs\sample-results\privileged-users.csv | ForEach-Object $key
+   $new = Import-Csv .\outputs\privileged-localised.csv           | ForEach-Object $key
+   Compare-Object $old $new     # must return nothing; both counts must be 16
+   ```
+   Correlation on that CSV (computed): the same 17 rows and rules as the 29-Nov-2026
+   sample (4 Critical, 0 High, 4 Medium, 6 Low, 3 Info), no `GroupSid column missing`
+   warning; `PrivilegedGroups` shows the localised names.
+5. **Revert.** `.\lab\Set-LabLocalizedGroupNames.ps1 -Revert` → `Renamed = 2`; again
+   → `Unchanged = 2`. Re-run `Get-PrivilegedUsers.ps1`: 16 rows with the English
+   names, as in step 1.
+
+**Always revert before re-running the seed**: `seed-test-users.ps1` adds members to
+`Domain Admins` and `Backup Operators` by name and fails on the renamed groups.
+
+**Detection**: `Get-PrivilegedUsers.ps1` resolves the 13 default groups by SID
+(builtin `S-1-5-32-RID`, domain or forest-root SID + RID); only `DnsAdmins`, which has
+no fixed SID, is looked up by `sAMAccountName`, with an explicit warning when it is
+missing. `Get-CorrelatedRisks.ps1` classifies privilege by `GroupSid`, and falls back
+on `GroupName` — with the warning "GroupSid column missing: classification by name,
+unreliable on non-English domains" — only for a CSV written before the column
+existed.
+
+**Not covered by this scenario**: a real French DC (accented names, every group
+localised, not two); a localised `DnsAdmins` (the scenario leaves it alone); the
+child-domain path of the forest-scope groups (single-domain lab).
+
+---
+
 ## Cross-vector findings matrix
 
 The table below shows which seeded principals surface in each of the five reports.

@@ -63,6 +63,9 @@ reaches the group (`Direct`, or `via` the intermediate groups) and `PathCount`
 counts them. A `PathCount` above 1 means removing one membership does not remove the
 privilege: `svc-sql` holds `Backup Operators` both directly and via
 `GG-Backup-Operators-Team`, and `labadmin` holds `Administrators` by three paths.
+This sample predates the `GroupSid` and `MemberSid` columns that
+`Get-PrivilegedUsers.ps1` now writes; `Get-CorrelatedRisks.ps1` therefore classifies
+it by group name and says so in a warning. It will be regenerated at the next lab run.
 
 `dangerous-ad-permissions.csv` lists dangerous rights granted by the DACL or the
 owner of the domain root, AdminSDHolder and the 13 audited groups: 13 Critical, 1

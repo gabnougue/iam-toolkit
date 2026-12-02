@@ -525,6 +525,28 @@ is wired correctly.
 
 ---
 
+## Step 12 — (Optional) Simulate a localised DC
+
+Run this after Step 11, once the English-name baseline has been checked. It
+reproduces a French domain controller by renaming `Domain Admins` and `Backup
+Operators`, and shows whether `Get-PrivilegedUsers.ps1` still finds them (it resolves
+them by SID). Full procedure and expected values:
+[lab-scenarios.md, Scenario 17](lab-scenarios.md#scenario-17--localised-domain-controller-group-names-not-in-english).
+
+```powershell
+.\lab\Set-LabLocalizedGroupNames.ps1          # Renamed = 2
+.\scripts\powershell\Get-PrivilegedUsers.ps1 -OutputPath .\outputs\privileged-localised.csv
+.\lab\Set-LabLocalizedGroupNames.ps1 -Revert  # Renamed = 2 - restores the English names
+```
+
+**Revert before anything else.** The seed (Step 9) and the checks of Step 10 refer to
+`Domain Admins` by name: run `-Revert` before re-running them. The script refuses to
+run outside `lab.local` unless `-Force` is passed, and touches nothing but the two
+names (no membership, no ACL, nothing on AdminSDHolder). Expected values, not yet
+measured.
+
+---
+
 ## Troubleshooting
 
 ### `Get-ADDomain` returns "Unable to find a default server"
@@ -570,6 +592,11 @@ Expected behaviour. All seeded users have `whenCreated = today` because the
 `-IncludeNewlyCreated` switch bypasses the too-young filter for lab validation. See
 [lab-scenarios.md, Scenario 7](lab-scenarios.md#scenario-7--too-young-account-negative-test)
 for the full explanation.
+
+### Seed script fails to add members to `Domain Admins` / `Backup Operators`
+
+The groups are probably still renamed by Step 12. Run
+`.\lab\Set-LabLocalizedGroupNames.ps1 -Revert`, then re-run the seed.
 
 ### Time-related authentication failures (Kerberos clock skew)
 
