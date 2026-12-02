@@ -923,7 +923,8 @@ disabled accounts, and surfaces only under `Get-PasswordNeverExpires.ps1
 (both never authenticated, both created today) — the distinction lives in the account
 Description. The negative-test value of `ldubois` is preserved by running
 `Get-InactiveUsers.ps1` **without** `-IncludeNewlyCreated`: zero rows should be
-returned, confirming the too-young filter excludes every seeded user.
+returned, confirming the too-young filter excludes every seeded user - as long as the
+seeded accounts are younger than the 90-day threshold.
 
 ---
 
@@ -951,7 +952,7 @@ Step 10): until then `hd-legacy` appears on AdminSDHolder only.
 | Report                          | Expected rows | Notes |
 |---------------------------------|:-------------:|---|
 | `inactive.csv` (with switch)    | **35**        | All enabled seeded users (38 − 3 disabled; measured 29-Nov-2026, 32 on 27-Nov-2026 with the 35-user seed). `Get-InactiveUsers.ps1` cannot distinguish them because `whenCreated = today` and `lastLogonTimestamp = null` on every account. See the "criterion that matches 100%" note above — read this column as noise, not signal, in the lab dataset. |
-| `inactive.csv` (without switch) | 0             | All seeded users excluded as too-young — validates the filter. Measured 29-Nov-2026 with the v1.4.1 script: no file was written on 0 rows. The script now writes a header-only CSV (expected, not yet measured). |
+| `inactive.csv` (without switch) | 0             | All seeded users excluded as too-young — validates the filter. Measured 29-Nov-2026 with the v1.4.1 script: no file was written on 0 rows. Holds only while every account is younger than 90 days (until about 25-Feb-2027 for the 27-Nov-2026 seed). To check the header-only CSV, use the date-independent zero-result run: `-IncludeNewlyCreated -SearchBase "OU=Disabled Users,DC=lab,DC=local"` (expected, not yet measured). |
 | `privileged.csv`                | **16**        | Measured 27-Nov-2026. Direct + Nested walk across DA, Backup Ops, Account Ops, plus the built-in administrator account (RID 500: `labadmin` on Azure, `Administrator` on a hypervisor) appearing in five groups: Administrators, Domain Admins, Enterprise Admins, Schema Admins, Group Policy Creator Owners. Cross-check with `Step 10 — Force SDProp` in [lab-setup.md](lab-setup.md); `adminCount` is `$null` on fresh DA members until SDProp propagates. |
 | `pne.csv`                       | 9             | Excludes disabled, excludes managed service accounts (none seeded) |
 | `kerberoastable.csv`            | **5**         | Measured 27-Nov-2026, order and severities as listed. `svc-backup` (Critical), then `svc-default`, `svc-mixed`, `svc-web` (Medium), then `svc-modern` (Low). No other user object in the lab carries an SPN; `krbtgt` is excluded by the script. See Scenario 15. |

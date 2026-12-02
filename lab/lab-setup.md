@@ -495,7 +495,12 @@ account is excluded as too young and the script finds 0 accounts. Up to v1.4.1 i
 wrote no file, and `Get-CorrelatedRisks.ps1` reported the inactivity input as Unknown,
 exactly as if the script had not been run (observed 29 November 2026). The four
 historical detectors now write a header-only CSV on zero results, which the
-correlation reads as zero findings (expected, not yet measured on the lab).
+correlation reads as zero findings (expected, not yet measured on the lab). To check
+the zero-result case, do not rely on the too-young filter: it stops returning 0 rows
+once the seeded accounts are 90 days old (around 25 February 2027 for a lab seeded on
+27 November 2026). Use the date-independent combination instead -
+`-IncludeNewlyCreated -SearchBase "OU=Disabled Users,DC=lab,DC=local"`: the three
+accounts of that OU are disabled, and the lab has no managed service account.
 
 **NOTE on `inactive.csv = 35`.** Because `lastLogonTimestamp` cannot be backdated via
 LDAP (it is owned by the SAM) and every seeded account has `whenCreated = today`, the
