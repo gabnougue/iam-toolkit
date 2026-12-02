@@ -358,7 +358,10 @@ try {
         Set-Content -LiteralPath $OutputPath -Value $header -Encoding UTF8
     }
     else {
-        $results | Select-Object $COLUMNS | Export-Csv -LiteralPath $OutputPath -NoTypeInformation -Encoding UTF8
+        # -NoTypeInformation is required on 5.1 and obsolete (warns) on 7.
+        $exportParams = @{ LiteralPath = $OutputPath; Encoding = 'UTF8' }
+        if ($PSVersionTable.PSVersion.Major -lt 6) { $exportParams.NoTypeInformation = $true }
+        $results | Select-Object $COLUMNS | Export-Csv @exportParams
     }
 }
 catch {
