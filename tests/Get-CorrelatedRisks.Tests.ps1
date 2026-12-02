@@ -5,9 +5,10 @@
 .DESCRIPTION
     Covers, on small synthetic CSVs, the cases the lab sample results do not
     exercise: R3 (discriminating inactivity), R4 (privileged AES-only SPN), R9
-    (adminCount orphan), a missing input CSV, TotalEnabledAccounts omitted, plus
-    case-insensitive account matching. The lab case itself (17 rows) is checked
-    against outputs/sample-results/.
+    (adminCount orphan), a missing input CSV, header-only inputs (zero findings,
+    read as False / None, never Unknown), the inactivity ratio at 0 rows,
+    TotalEnabledAccounts omitted, plus case-insensitive account matching. The lab
+    case itself (17 rows) is checked against outputs/sample-results/.
 
     Run from the repository root:
         Invoke-Pester ./tests/Get-CorrelatedRisks.Tests.ps1 -Output Detailed
@@ -170,6 +171,80 @@ Describe 'Missing input CSV' {
         $f = New-Fixture -Name 'badcol' -Priv (New-PrivRow 'svc-da' 'Domain Admins')
         Set-Content -LiteralPath $f.KerberoastableCsv -Value @('"SamAccountName","Foo"', '"svc-da","bar"')
         { & $script:Sut @f -TotalEnabledAccounts 100 -WarningAction SilentlyContinue 6>$null } | Should -Throw '*lacks the column(s) EncryptionType*'
+    }
+}
+
+Describe 'Header-only inputs (zero findings) versus missing inputs' {
+    # The detection scripts write a header-only CSV when they find nothing. Such a
+    # file is "read" with 0 rows - signals False / None - while Unknown stays
+    # reserved for an absent file. Get-CorrelatedRisks.ps1 sets StrictMode 2.0
+    # itself, so these runs go through strict mode; what pwsh 7 cannot reproduce is
+    # the 5.1-specific .Count failure on $null / scalars (lab check).
+
+    It 'reads four header-only CSVs: no row, no Unknown, every input "read" with 0 rows' {
+        $f = New-Fixture -Name 'allempty'
+        $md = Join-Path $TestDrive 'allempty.md'
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 36; SummaryPath = $md })
+        $r.Rows.Count | Should -Be 0
+        $all = $r.Warnings -join "`n"
+        $all | Should -Not -Match 'file not found'
+        $all | Should -Not -Match 'Rules not evaluated'
+        $text = Get-Content -LiteralPath $md -Raw
+        foreach ($k in 'privileged-users', 'password-never-expires', 'kerberoastable-accounts', 'inactive-users') {
+            $text | Should -Match ('\| `{0}` \| read \| 0 \|' -f [regex]::Escape($k))
+        }
+        $text | Should -Not -Match 'missing - signals Unknown'
+    }
+
+    It 'grades the signals of header-only inputs False / None, not Unknown' {
+        $f = New-Fixture -Name 'emptysignals' -Priv (New-PrivRow 'da-only' 'Domain Admins')
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 36 })
+        $r.Rows.Count | Should -Be 1
+        $r.Rows[0].PasswordNeverExpires | Should -Be 'False'
+        $r.Rows[0].Inactive             | Should -Be 'False'
+        $r.Rows[0].Kerberoast           | Should -Be 'None'
+        $r.Rows[0].AdminCountOrphan     | Should -Be 'False'
+        $r.Rows[0].RulesTriggered       | Should -Be 'R10'
+    }
+
+    It 'grades a header-only privileged-users CSV as PrivilegeLevel None, not Unknown' {
+        $f = New-Fixture -Name 'emptypriv' -Kerb (New-KerbRow 'svc-x' 'RC4')
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 36 })
+        $r.Rows.Count | Should -Be 1
+        $r.Rows[0].PrivilegeLevel | Should -Be 'None'
+        $r.Rows[0].RulesTriggered | Should -Be 'R6'
+    }
+
+    It 'still grades an absent file Unknown, next to header-only ones' {
+        $f = New-Fixture -Name 'noinac' -NoInac -Priv (New-PrivRow 'da-only' 'Domain Admins')
+        $md = Join-Path $TestDrive 'noinac.md'
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 36; SummaryPath = $md })
+        $r.Rows[0].Inactive             | Should -Be 'Unknown'
+        $r.Rows[0].PasswordNeverExpires | Should -Be 'False'
+        $all = $r.Warnings -join "`n"
+        $all | Should -Match 'inactive-users: file not found'
+        $all | Should -Match 'Rules not evaluated \(missing input\): R3\.'
+        $text = Get-Content -LiteralPath $md -Raw
+        $text | Should -Match '\| `inactive-users` \| missing - signals Unknown \| 0 \|'
+        $text | Should -Match '\| `password-never-expires` \| read \| 0 \|'
+    }
+
+    It 'computes the inactivity ratio at 0.0 % on a header-only inactive CSV and applies the criterion' {
+        $f = New-Fixture -Name 'inac0' -Priv (New-PrivRow 'da-only' 'Domain Admins')
+        $md = Join-Path $TestDrive 'inac0.md'
+        $all = @(& $script:Sut @f -TotalEnabledAccounts 36 -SummaryPath $md -WarningAction SilentlyContinue 6>&1 |
+            Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { [string]$_.MessageData })
+        ($all -join "`n") | Should -Match 'Inactivity criterion applied: it covers 0\.0 % of enabled accounts'
+        $text = Get-Content -LiteralPath $md -Raw
+        $text | Should -Match 'Measured ratio: 0 inactive row\(s\) / 36 enabled account\(s\) = 0\.0 %'
+        $text | Should -Match 'Status: \*\*Applied\*\*'
+    }
+
+    It 'reads a zero-byte file as zero rows as well' {
+        $f = New-Fixture -Name 'zerobyte' -Priv (New-PrivRow 'da-only' 'Domain Admins')
+        Set-Content -LiteralPath $f.PneCsv -Value $null -NoNewline
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 36 })
+        $r.Rows[0].PasswordNeverExpires | Should -Be 'False'
     }
 }
 
