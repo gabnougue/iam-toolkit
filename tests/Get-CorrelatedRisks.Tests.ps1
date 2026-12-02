@@ -7,8 +7,8 @@
     exercise: R3 (discriminating inactivity), R4 (privileged AES-only SPN), R9
     (adminCount orphan), a missing input CSV, header-only inputs (zero findings,
     read as False / None, never Unknown), the inactivity ratio at 0 rows,
-    TotalEnabledAccounts omitted, plus case-insensitive account matching. The lab case itself (17 rows) is checked
-    against outputs/sample-results/.
+    TotalEnabledAccounts omitted, plus case-insensitive account matching. The lab
+    case itself (17 rows) is checked against outputs/sample-results/.
 
     Run from the repository root:
         Invoke-Pester ./tests/Get-CorrelatedRisks.Tests.ps1 -Output Detailed
