@@ -22,8 +22,9 @@
 
     A missing input file is not treated as "no finding": the signals it feeds are
     set to Unknown, the rules that depend on them are not evaluated, a warning is
-    emitted and the script carries on. See .NOTES for the consequence: the detection
-    scripts write no CSV when they find nothing.
+    emitted and the script carries on. A file that is present with zero rows (the
+    detection scripts write a header-only CSV when they find nothing) is read: its
+    signals are False / None and its rules are evaluated. See .NOTES.
 
 .PARAMETER InactiveCsv
     Output of Get-InactiveUsers.ps1. Default: outputs/sample-results/inactive-users.csv.
@@ -129,10 +130,19 @@
     reports the account appears in (descending), then SamAccountName.
 
     Missing file versus zero findings:
-      The detection scripts write no CSV when they find nothing. A missing file is
-      therefore ambiguous - not run, or run with zero results - and is graded
-      Unknown, never False. To state "ran, found nothing", pass a CSV holding the
-      header line only (or an empty file): it is read as zero rows.
+      The four detection scripts always write their CSV; with no finding it holds
+      the header line only. The two cases are therefore distinct:
+        - file present, zero rows (header-only, or an empty file): status "read",
+          Rows 0. PasswordNeverExpires and Inactive are False, Kerberoast is None,
+          PrivilegeLevel is None for every account; the rules are evaluated.
+        - file absent: status "missing", signals Unknown, never False; the rules
+          that depend on it are not evaluated and are listed in the summary.
+      A missing file now means the script was not run, or its output was not
+      passed here. Detectors of v1.4.1 and earlier wrote no file on zero findings:
+      with their outputs, a missing file stays ambiguous (not run, or nothing
+      found) - rerun the detector to settle it.
+      With zero inactive rows and -TotalEnabledAccounts given, the ratio is 0.0 %:
+      the criterion is applied, and R3 simply matches nobody.
 
     Limits:
       - The built-in administrator account (RID 500) cannot be recognised: the
@@ -162,8 +172,13 @@
       script does not read the ACL report).
       Not exercised by the lab, covered only by tests/Get-CorrelatedRisks.Tests.ps1
       on synthetic CSVs (Pester 5 or later, run under pwsh 7): R3 (discriminating
-      inactivity), R4, R9 (adminCount orphan), a missing input CSV, and
-      -TotalEnabledAccounts omitted.
+      inactivity), R4, R9 (adminCount orphan), a missing input CSV,
+      -TotalEnabledAccounts omitted, and header-only inputs (zero findings: status
+      read, signals False / None, inactivity ratio 0.0 %).
+      VERIFY-ON-FIRST-RUN: header-only inputs under Windows PowerShell 5.1 on
+      lab.local - the Pester run is pwsh 7, which tolerates .Count on $null or on
+      a scalar where 5.1 + StrictMode throws (see Get-DangerousAdPermissions,
+      29-Nov-2026). Run it on the header-only CSVs of the lab session.
 #>
 
 [CmdletBinding()]
@@ -555,6 +570,8 @@ if ($SummaryPath) {
     $md.Add('| Report | Status | Rows |')
     $md.Add('|---|---|---:|')
     foreach ($k in $inputs.Keys) {
+        # Present with zero rows is 'read', not missing: a header-only CSV is how
+        # the detection scripts report "ran, found nothing".
         $status = if ($present[$k]) { 'read' } else { 'missing - signals Unknown' }
         $md.Add(('| `{0}` | {1} | {2} |' -f $k, $status, @($inputs[$k].Rows).Count))
     }
@@ -604,7 +621,7 @@ if ($SummaryPath) {
     $md.Add('- The built-in administrator account (RID 500) cannot be recognised: the input CSVs carry no SID and its name varies (Administrator, labadmin on Azure, renamed by policy). The finding "built-in administrator account in use" is not produced; it stays a manual check.')
     $md.Add('- Privilege covers only the 13 groups audited by Get-PrivilegedUsers.ps1. ACL-based rights, Kerberos delegations, GPO rights and AD CS templates are not seen: PrivilegeLevel None means "none of those groups", not "harmless".')
     $md.Add('- AdminCountOrphan only sees accounts present in at least one other report.')
-    $md.Add('- A missing input is graded Unknown, never False: the detection scripts write no CSV when they find nothing.')
+    $md.Add('- A missing input is graded Unknown, never False. An input present with zero rows (the detection scripts write a header-only CSV when they find nothing) is read: its signals are False / None and its rules are evaluated.')
 
     try {
         Set-Content -LiteralPath $SummaryPath -Value $md -Encoding UTF8

@@ -125,6 +125,13 @@
       the account is genuinely pending onboarding, or it was created for a purpose
       nobody remembers. Cross-check with the account's Description and creator.
 
+    Zero results - header-only CSV:
+      The CSV is always written. With no finding it holds the header line only,
+      with the same columns ($COLUMNS) and the same encoding as a populated report.
+      A run that found nothing can therefore be told apart from a run that never
+      happened: Get-CorrelatedRisks.ps1 reads a missing file as Unknown and a
+      header-only file as zero findings.
+
     Requires the ActiveDirectory PowerShell module (RSAT-AD-PowerShell) and read access
     to the directory.
 #>
@@ -145,6 +152,20 @@ param(
 
     [Parameter()]
     [string]$OutputPath = ".\PasswordNeverExpires_$(Get-Date -Format 'yyyyMMdd_HHmmss').csv"
+)
+
+# Output columns, defined once: used for a populated report and for the
+# header-only file written when there is no result.
+$COLUMNS = @(
+    'SamAccountName'
+    'DisplayName'
+    'ObjectClass'
+    'Enabled'
+    'PasswordLastSet'
+    'PasswordAge'
+    'AdminCount'
+    'OU'
+    'DistinguishedName'
 )
 
 if (-not (Get-Module -ListAvailable -Name ActiveDirectory)) {
@@ -223,8 +244,9 @@ $rawRows = foreach ($o in $all) {
     }
 }
 
-# Privileged first, then known PasswordAge before null, then by age desc, then SAM
-$results = $rawRows |
+# Privileged first, then known PasswordAge before null, then by age desc, then SAM.
+# @() makes $results an array in every case (0, 1 or n rows): .Count is used below.
+$results = @($rawRows |
     Sort-Object `
         @{Expression = { if ($_.AdminCount -eq 1) { 0 } else { 1 } } }, `
         @{Expression = { if ($null -ne $_.PasswordAge) { 0 } else { 1 } } }, `
@@ -242,19 +264,31 @@ $results = $rawRows |
             OU                = $_.OU
             DistinguishedName = $_.DistinguishedName
         }
-    }
+    })
 
-if ($results) {
-    try {
-        $results | Export-Csv -Path $OutputPath -NoTypeInformation -Encoding UTF8
+# Always write a file: the header line only when there is no result, so that
+# "ran, found nothing" cannot be mistaken for "not run" (see .NOTES).
+try {
+    if ($results.Count -eq 0) {
+        # VERIFY-ON-FIRST-RUN: header-only file on 0 results under Windows PowerShell
+        # 5.1 on lab.local - one line, same header and encoding (BOM) as a populated
+        # report. Covered by tests/Detectors.EmptyResult.Tests.ps1 under pwsh 7 only.
+        $header = ($COLUMNS | ForEach-Object { '"{0}"' -f $_ }) -join ','
+        Set-Content -LiteralPath $OutputPath -Value $header -Encoding UTF8
     }
-    catch {
-        throw "Failed to write CSV to '$OutputPath': $($_.Exception.Message)"
+    else {
+        $results | Select-Object $COLUMNS | Export-Csv -LiteralPath $OutputPath -NoTypeInformation -Encoding UTF8
     }
-    Write-Host "Found $(@($results).Count) account(s) with DONT_EXPIRE_PASSWORD. Report written to: $OutputPath"
+}
+catch {
+    throw "Failed to write CSV to '$OutputPath': $($_.Exception.Message)"
+}
+
+if ($results.Count -eq 0) {
+    Write-Host "0 result(s). Header-only CSV written to: $OutputPath"
 }
 else {
-    Write-Host "No accounts found with DONT_EXPIRE_PASSWORD."
+    Write-Host "Found $($results.Count) account(s) with DONT_EXPIRE_PASSWORD. Report written to: $OutputPath"
 }
 
 $results

@@ -491,10 +491,11 @@ group, have no SPN and no `PasswordNeverExpires`, which is the point of Scenario
 its 17 rows are unchanged.
 
 Run `Get-InactiveUsers.ps1` **with** `-IncludeNewlyCreated`. Without it every seeded
-account is excluded as too young, the script finds 0 accounts and, like the other
-three historical detectors, writes no file - `Get-CorrelatedRisks.ps1` then reports
-the inactivity input as Unknown, exactly as if the script had not been run
-(observed 29 November 2026).
+account is excluded as too young and the script finds 0 accounts. Up to v1.4.1 it then
+wrote no file, and `Get-CorrelatedRisks.ps1` reported the inactivity input as Unknown,
+exactly as if the script had not been run (observed 29 November 2026). The four
+historical detectors now write a header-only CSV on zero results, which the
+correlation reads as zero findings (expected, not yet measured on the lab).
 
 **NOTE on `inactive.csv = 35`.** Because `lastLogonTimestamp` cannot be backdated via
 LDAP (it is owned by the SAM) and every seeded account has `whenCreated = today`, the
