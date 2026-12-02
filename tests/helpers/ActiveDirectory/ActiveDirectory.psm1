@@ -51,6 +51,7 @@ function Find-AdStubObject {
         if ($ObjectClass -and $o.ObjectClass -ne $ObjectClass) { continue }
         $keys = @($o.DistinguishedName, $o.SamAccountName, $o.Name)
         if ($o.PSObject.Properties['SID'] -and $o.SID) { $keys += $o.SID.Value }
+        if ($o.PSObject.Properties['objectSid'] -and $o.objectSid) { $keys += $o.objectSid.Value }
         foreach ($k in $keys) {
             if ($k -and [string]::Equals([string]$k, $Identity, [System.StringComparison]::OrdinalIgnoreCase)) { return $o }
         }
