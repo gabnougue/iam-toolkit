@@ -8,8 +8,8 @@
     (adminCount orphan), a missing input CSV, TotalEnabledAccounts omitted, plus
     case-insensitive account matching. PrivilegeLevel by GroupSid: the SID ->
     privilege table, localised group names, the fallback on GroupName (with its
-    warning) for a CSV without the GroupSid column. The lab case itself (17 rows) is checked
-    against outputs/sample-results/.
+    warning) for a CSV without the GroupSid column. The lab case itself (17 rows)
+    is checked against outputs/sample-results/.
 
     Run from the repository root:
         Invoke-Pester ./tests/Get-CorrelatedRisks.Tests.ps1 -Output Detailed
