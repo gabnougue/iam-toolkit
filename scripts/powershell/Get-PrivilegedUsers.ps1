@@ -13,8 +13,10 @@
     than via Get-ADGroupMember. This avoids the well-known cmdlet failure on Foreign
     Security Principals from trusted domains and on cross-domain memberships.
 
-    Schema Admins and Enterprise Admins live only in the forest root domain; queries from
-    a child domain are reported as warnings and skipped, not fatal errors.
+    Schema Admins, Enterprise Admins and Enterprise Key Admins live only in the forest
+    root domain; from a child domain they are queried against the root domain, and a
+    failure is reported as a warning and skipped, not a fatal error (not tested: the
+    lab is a single-domain forest).
 
     Every path from the audited group down to the principal is enumerated. The report
     keeps one row per (principal, audited group); MembershipType is Direct when at least
@@ -25,8 +27,20 @@
     re-entered, while a group reached through a different path is walked again (that
     is a second path, not a cycle).
 
+    The 13 default groups are resolved by security identifier, never by name, so the
+    audit works on a localised domain controller ("Admins du domaine", "Operateurs de
+    sauvegarde"): fixed builtin SIDs, domain SID + RID, forest root domain SID + RID.
+    DnsAdmins, which has no fixed SID, is the only one looked up by sAMAccountName.
+    GroupName in the report is the name read from the directory - localised on a
+    localised DC - and GroupSid carries the SID, which is what downstream tools
+    should key on.
+
 .PARAMETER Groups
-    Names of the sensitive groups to audit. Defaults to 13 groups across three scopes:
+    Sensitive groups to audit. Defaults to 13 groups across three scopes. The 13
+    default names are keys, not lookups: each one is mapped to its well-known SID
+    (see .NOTES, "Group resolution") and the group is found by SID, whatever its
+    name in the directory. Any other value (a custom group name, a DN or a SID) is
+    passed to Get-ADGroup -Identity as is.
 
       Forest scope (root domain only):
         Enterprise Admins, Schema Admins
@@ -45,6 +59,22 @@
 .PARAMETER OutputPath
     Path of the CSV file to write. Defaults to .\PrivilegedUsers_<yyyyMMdd_HHmmss>.csv in
     the current directory.
+
+.OUTPUTS
+    CSV, one row per (principal, audited group), columns in this order:
+      SamAccountName, MemberSid, DisplayName, GroupName, GroupSid, MembershipType,
+      MembershipPaths, PathCount, ObjectClass, Enabled, AdminCount,
+      DistinguishedName
+    GroupName  - the group's sAMAccountName as read from the directory (localised
+                 on a localised DC).
+    GroupSid   - the audited group's SID: S-1-5-32-<RID> for builtin groups,
+                 <domain SID>-<RID> otherwise. Stable across languages; classify
+                 on this column, not on GroupName.
+    MemberSid  - the principal's objectSid. For a foreign security principal, the
+                 SID of the principal in the trusted domain. Lets a reader
+                 recognise the built-in administrator account (RID 500) whatever
+                 its name.
+    The same objects are also written to the pipeline.
 
 .EXAMPLE
     .\Get-PrivilegedUsers.ps1
@@ -98,6 +128,31 @@
       Cert Publishers
         Can publish certificates to NTDS. Combined with ADCS misconfigurations (ESC1-ESC8)
         this opens authentication-impersonation paths.
+
+    Group resolution - by SID, not by name:
+      Group names are localised: on a French DC, Domain Admins is "Admins du
+      domaine" and Backup Operators "Operateurs de sauvegarde". A lookup by English
+      name finds nothing there, and the group silently drops out of the audit. The
+      13 default groups are therefore resolved by SID:
+        Domain scope, <domain SID>-<RID>:
+          512 Domain Admins, 517 Cert Publishers, 520 Group Policy Creator Owners,
+          526 Key Admins
+        Forest root domain, <forest root domain SID>-<RID>:
+          518 Schema Admins, 519 Enterprise Admins, 527 Enterprise Key Admins
+        Builtin, fixed SID:
+          S-1-5-32-544 Administrators, -548 Account Operators, -549 Server
+          Operators, -550 Print Operators, -551 Backup Operators
+        DnsAdmins - no fixed SID: its RID is allocated when the DNS Server role is
+          installed. Looked up by sAMAccountName; when it is not found, a warning
+          says so and the audit carries on without it.
+      A default group whose SID is not found is skipped with an explicit warning
+      that names the SID - never silently.
+      The domain SID comes from Get-ADDomain, the forest root domain from
+      Get-ADForest. In a child domain, the forest root domain's SID is read from
+      the root domain and the three forest-scope groups are queried and walked
+      against it (-Server <root domain>). Not tested: the lab is a single-domain
+      forest. Members of those groups from other domains may then fail to resolve
+      (one warning per member).
 
     Replication and precision:
       lastLogonTimestamp (referenced indirectly via member objects) replicates with up to
@@ -188,6 +243,14 @@
       principal has more than 3 paths), and Foreign Security Principals (no
       trust).
 
+    Validation status - resolution by SID, GroupSid / MemberSid (December 2026):
+      Written without a DC. Covered by tests/Get-PrivilegedUsers.Tests.ps1 against
+      a test double of the ActiveDirectory module (localised directory, missing
+      Server Operators, missing DnsAdmins). VERIFY-ON-FIRST-RUN on lab.local,
+      lab/lab-scenarios.md scenario 17: 16 rows with English names (non-regression
+      above), then 16 rows on the localised lab with the two localised GroupName
+      values, then -Revert. Never run: the child-domain path.
+
     Requires the ActiveDirectory PowerShell module (RSAT-AD-PowerShell) and read access to
     the directory.
 #>
@@ -245,6 +308,38 @@ $MAX_LISTED_PATHS = 10
 # becomes a lower bound for that group.
 $MAX_GROUP_VISITS = 10000
 
+# The 13 default groups, keyed by their English name, resolved by SID (see .NOTES,
+# "Group resolution"). Hashtable keys are case-insensitive.
+$WELL_KNOWN_GROUPS = @{
+    'Enterprise Admins'           = @{ Scope = 'ForestRoot'; Rid = 519 }
+    'Schema Admins'               = @{ Scope = 'ForestRoot'; Rid = 518 }
+    'Enterprise Key Admins'       = @{ Scope = 'ForestRoot'; Rid = 527 }
+    'Domain Admins'               = @{ Scope = 'Domain';     Rid = 512 }
+    'Cert Publishers'             = @{ Scope = 'Domain';     Rid = 517 }
+    'Group Policy Creator Owners' = @{ Scope = 'Domain';     Rid = 520 }
+    'Key Admins'                  = @{ Scope = 'Domain';     Rid = 526 }
+    'Administrators'              = @{ Scope = 'Builtin';    Rid = 544 }
+    'Account Operators'           = @{ Scope = 'Builtin';    Rid = 548 }
+    'Server Operators'            = @{ Scope = 'Builtin';    Rid = 549 }
+    'Print Operators'             = @{ Scope = 'Builtin';    Rid = 550 }
+    'Backup Operators'            = @{ Scope = 'Builtin';    Rid = 551 }
+    # No fixed SID: RID allocated when the DNS Server role is installed.
+    'DnsAdmins'                   = @{ Scope = 'Name' }
+}
+
+# Directory parameters of the walk in progress. Same as $adCommonParams, except for
+# a forest-scope group audited from a child domain (Server = forest root domain).
+$script:walkParams = $adCommonParams
+
+function Get-SidString {
+    # SecurityIdentifier (or anything with .Value) -> 'S-1-...' string; $null stays $null.
+    param($Sid)
+    if ($null -eq $Sid) { return $null }
+    if ($Sid -is [string]) { return $Sid }
+    if ($Sid.PSObject.Properties['Value']) { return [string]$Sid.Value }
+    return [string]$Sid
+}
+
 # Per-run caches keyed by DN. A sub-group reached by several paths, or nested under
 # several audited groups (Domain Admins under Administrators), is fetched once.
 $script:groupMemberCache = @{}   # group DN  -> member DNs (empty if the fetch failed)
@@ -255,7 +350,8 @@ function Get-CachedGroupMember {
 
     if (-not $script:groupMemberCache.ContainsKey($GroupDN)) {
         try {
-            $g = Get-ADGroup -Identity $GroupDN -Properties member @adCommonParams
+            $walk = $script:walkParams
+            $g = Get-ADGroup -Identity $GroupDN -Properties member @walk
             $script:groupMemberCache[$GroupDN] = @($g.member)
         }
         catch {
@@ -271,9 +367,10 @@ function Get-CachedADObject {
 
     if (-not $script:objectCache.ContainsKey($DN)) {
         try {
+            $walk = $script:walkParams
             $script:objectCache[$DN] = Get-ADObject -Identity $DN `
-                -Properties objectClass, sAMAccountName, displayName, userAccountControl, adminCount `
-                @adCommonParams
+                -Properties objectClass, sAMAccountName, displayName, userAccountControl, adminCount, objectSid `
+                @walk
         }
         catch {
             Write-Warning "Failed to resolve member '$DN': $($_.Exception.Message)"
@@ -288,20 +385,24 @@ function ConvertTo-PrivilegedRow {
     param(
         [Parameter(Mandatory)]$AdObject,
         [Parameter(Mandatory)][string]$TargetGroupName,
+        [Parameter()][AllowNull()][AllowEmptyString()][string]$TargetGroupSid,
         [Parameter(Mandatory)][bool]$IsDirect,
         [Parameter(Mandatory)][string]$MembershipPaths,
         [Parameter(Mandatory)][int]$PathCount
     )
 
     $type = if ($IsDirect) { 'Direct' } else { 'Nested' }
+    $memberSid = Get-SidString $AdObject.objectSid
 
     if ($AdObject.objectClass -eq 'foreignSecurityPrincipal') {
         # FSP CN is the SID of the foreign principal - use it as the identifier
         # since sAMAccountName is not populated for cross-forest principals
         return [PSCustomObject]@{
             SamAccountName    = $AdObject.Name
+            MemberSid         = if ($memberSid) { $memberSid } else { [string]$AdObject.Name }
             DisplayName       = '(foreign security principal)'
             GroupName         = $TargetGroupName
+            GroupSid          = $TargetGroupSid
             MembershipType    = $type
             MembershipPaths   = $MembershipPaths
             PathCount         = $PathCount
@@ -317,8 +418,10 @@ function ConvertTo-PrivilegedRow {
 
     [PSCustomObject]@{
         SamAccountName    = $AdObject.sAMAccountName
+        MemberSid         = $memberSid
         DisplayName       = $AdObject.displayName
         GroupName         = $TargetGroupName
+        GroupSid          = $TargetGroupSid
         MembershipType    = $type
         MembershipPaths   = $MembershipPaths
         PathCount         = $PathCount
@@ -400,14 +503,91 @@ $pathSortKeys = @(
     @{ Expression = { $_ } }
 )
 
+# Domain SID and forest root domain SID, to build the SIDs of the default groups.
+try {
+    $domain = Get-ADDomain @adCommonParams
+}
+catch {
+    throw "Failed to read the domain, needed to build the SIDs of the audited groups: $($_.Exception.Message)"
+}
+$domainSid  = Get-SidString $domain.DomainSID
+$rootSid    = $null
+$rootServer = $null     # set only when the forest root is another domain
+try {
+    $forest = Get-ADForest @adCommonParams
+    if ([string]::Equals([string]$forest.RootDomain, [string]$domain.DNSRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $rootSid = $domainSid
+    }
+    else {
+        # VERIFY-ON-FIRST-RUN: child-domain path - never run, the lab is a
+        # single-domain forest.
+        $rootServer = [string]$forest.RootDomain
+        $rootSid    = Get-SidString (Get-ADDomain -Identity $rootServer -Server $rootServer -ErrorAction Stop).DomainSID
+    }
+}
+catch {
+    Write-Warning "Forest root domain SID unavailable ($($_.Exception.Message)): Enterprise Admins, Schema Admins and Enterprise Key Admins cannot be resolved and will be skipped."
+}
+Write-Verbose "Domain SID: $domainSid; forest root domain SID: $rootSid"
+
 $results = foreach ($groupName in $Groups) {
-    try {
-        $group = Get-ADGroup -Identity $groupName @adCommonParams
+    $spec = if ($WELL_KNOWN_GROUPS.ContainsKey($groupName)) { $WELL_KNOWN_GROUPS[$groupName] } else { $null }
+    $lookupParams = $adCommonParams.Clone()
+    $group = $null
+
+    if ($null -eq $spec) {
+        # Not one of the 13 defaults: a name, DN or SID given by the caller.
+        try {
+            $group = Get-ADGroup -Identity $groupName @lookupParams
+        }
+        catch {
+            Write-Warning "Group '$groupName' not found or inaccessible (skipped): $($_.Exception.Message)"
+            continue
+        }
     }
-    catch {
-        Write-Warning "Group '$groupName' not found or inaccessible (skipped): $($_.Exception.Message)"
-        continue
+    elseif ($spec.Scope -eq 'Name') {
+        # DnsAdmins: no fixed SID. Measured on lab.local (English DC) by the
+        # previous name lookup; a localised or renamed DnsAdmins is not found.
+        try {
+            $found = @(Get-ADGroup -LDAPFilter "(sAMAccountName=$groupName)" @lookupParams)
+        }
+        catch {
+            Write-Warning "Group '$groupName' lookup by sAMAccountName failed (skipped): $($_.Exception.Message)"
+            continue
+        }
+        if ($found.Count -eq 0) {
+            Write-Warning "Group '$groupName' not found by sAMAccountName (skipped). It has no fixed SID: it only exists once the DNS Server role has been installed in the domain, and a renamed or localised copy is not found by this lookup."
+            continue
+        }
+        $group = $found[0]
     }
+    else {
+        $sid = switch ($spec.Scope) {
+            'Builtin'    { 'S-1-5-32-{0}' -f $spec.Rid }
+            'Domain'     { '{0}-{1}' -f $domainSid, $spec.Rid }
+            'ForestRoot' { if ($rootSid) { '{0}-{1}' -f $rootSid, $spec.Rid } else { $null } }
+        }
+        if (-not $sid) {
+            Write-Warning "Group '$groupName' skipped: the forest root domain SID is unavailable (see the warning above)."
+            continue
+        }
+        if ($spec.Scope -eq 'ForestRoot' -and $rootServer) { $lookupParams.Server = $rootServer }
+        # VERIFY-ON-FIRST-RUN: Get-ADGroup -Identity <SID string> on lab.local, for
+        # the builtin SIDs (S-1-5-32-5xx) and the domain RIDs - expected to resolve
+        # the same 16 rows as the name lookup of 29-Nov-2026.
+        try {
+            $group = Get-ADGroup -Identity $sid @lookupParams
+        }
+        catch {
+            Write-Warning ("Group '{0}' (SID {1}) not found or inaccessible (skipped): {2}" -f $groupName, $sid, $_.Exception.Message)
+            continue
+        }
+    }
+
+    $script:walkParams = $lookupParams
+    # The name the directory gives the group - localised on a localised DC.
+    $auditedName = if ($group.SamAccountName) { [string]$group.SamAccountName } else { [string]$group.Name }
+    $auditedSid  = Get-SidString $group.SID
 
     $state = @{
         Leaves    = @{}
@@ -424,11 +604,11 @@ $results = foreach ($groupName in $Groups) {
         -State          $state
 
     if ($state.Truncated) {
-        Write-Warning ("Path enumeration for '{0}' stopped after {1} group visits (pathological nesting). PathCount is a lower bound for this group's rows." -f $groupName, $MAX_GROUP_VISITS)
+        Write-Warning ("Path enumeration for '{0}' stopped after {1} group visits (pathological nesting). PathCount is a lower bound for this group's rows." -f $auditedName, $MAX_GROUP_VISITS)
     }
 
     if ($state.Leaves.Count -eq 0) {
-        Write-Verbose "Group '$groupName' has no resolvable members (empty, or all sub-groups empty)."
+        Write-Verbose "Group '$auditedName' has no resolvable members (empty, or all sub-groups empty)."
         continue
     }
 
@@ -446,7 +626,8 @@ $results = foreach ($groupName in $Groups) {
 
         ConvertTo-PrivilegedRow `
             -AdObject        $leaf.Object `
-            -TargetGroupName $groupName `
+            -TargetGroupName $auditedName `
+            -TargetGroupSid  $auditedSid `
             -IsDirect        ($paths -contains 'Direct') `
             -MembershipPaths $text `
             -PathCount       $paths.Count
