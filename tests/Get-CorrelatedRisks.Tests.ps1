@@ -352,6 +352,49 @@ Describe 'Header-only inputs (zero findings) versus missing inputs' {
     }
 }
 
+Describe 'Output CSV - header-only when no account triggers a rule' {
+    BeforeAll {
+        $script:SampleHeader = ([string](Get-Content -LiteralPath ([System.IO.Path]::Combine($PSScriptRoot, '..', 'outputs', 'sample-results', 'correlated-risks.csv')) -TotalCount 1)).TrimStart([char]0xFEFF)
+        function Invoke-SutWithHost {
+            param([hashtable]$Params)
+            $all  = @(& $script:Sut @Params -WarningAction SilentlyContinue 6>&1)
+            $info = @($all | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { [string]$_.MessageData })
+            $rows = @($all | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })
+            @{ Rows = $rows; Info = $info }
+        }
+    }
+
+    It 'writes the header line only, with the columns of the lab report, and says so' {
+        $f = New-Fixture -Name 'norule'
+        $r = Invoke-SutWithHost ($f + @{ TotalEnabledAccounts = 36 })
+        $r.Rows.Count | Should -Be 0
+        Test-Path -LiteralPath $f.OutputPath | Should -BeTrue
+        $lines = @(Get-Content -LiteralPath $f.OutputPath | Where-Object { $_ -ne '' })
+        $lines.Count | Should -Be 1
+        $lines[0].TrimStart([char]0xFEFF) | Should -BeExactly $SampleHeader
+        @(Import-Csv -LiteralPath $f.OutputPath).Count | Should -Be 0
+        ($r.Info -join "`n") | Should -Match ('0 result\(s\): no account triggered a rule\. Header-only CSV written to: ' + [regex]::Escape($f.OutputPath))
+    }
+
+    It 'also writes it when accounts are present but none triggers a rule' {
+        # A non-privileged account that is only inactive triggers nothing.
+        $f = New-Fixture -Name 'norule-inac' -Inac (New-InacRow 'someone')
+        $r = Invoke-SutWithHost ($f + @{ TotalEnabledAccounts = 36 })
+        $r.Rows.Count | Should -Be 0
+        @(Get-Content -LiteralPath $f.OutputPath | Where-Object { $_ -ne '' }).Count | Should -Be 1
+        ($r.Info -join "`n") | Should -Match '1 account\(s\) present in the inputs triggered no rule'
+    }
+
+    It 'writes the same header on one row, and every emitted property is a column' {
+        $f = New-Fixture -Name 'onerule' -Priv (New-PrivRow 'svc-da' 'Domain Admins') -Pne (New-PneRow 'svc-da' '1')
+        $r = Invoke-SutWithHost ($f + @{ TotalEnabledAccounts = 36 })
+        $r.Rows.Count | Should -Be 1
+        $header = ([string](Get-Content -LiteralPath $f.OutputPath -TotalCount 1)).TrimStart([char]0xFEFF)
+        $header | Should -BeExactly $SampleHeader
+        ('"' + (@($r.Rows[0].PSObject.Properties.Name) -join '","') + '"') | Should -BeExactly $header
+    }
+}
+
 Describe 'TotalEnabledAccounts omitted' {
     It 'keeps inactivity as context only and says so' {
         $f = New-Fixture -Name 'nototal' -Priv (New-PrivRow 'dormant-da' 'Domain Admins') -Inac (New-InacRow 'dormant-da' '1')

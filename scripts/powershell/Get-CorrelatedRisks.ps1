@@ -132,6 +132,11 @@
     Output order: severity (Critical > High > Medium > Low > Info), then number of
     reports the account appears in (descending), then SamAccountName.
 
+    Zero results - header-only CSV:
+      The output CSV is always written. When no account triggers a rule it holds
+      the header line only ($COLUMNS), with the same encoding as a populated
+      report, and the console says "0 result(s): no account triggered a rule".
+
     Group identification - GroupSid first, GroupName as a fallback:
       Group names are localised ("Admins du domaine" on a French DC); SIDs are not.
       Each row of privileged-users.csv is mapped to a canonical group by its
@@ -145,9 +150,17 @@
                                    Admins, 527 Enterprise Key Admins
         DnsAdmins                  no fixed RID: classified by name, as
                                    Get-PrivilegedUsers.ps1 resolves it.
-      The canonical name then gives the tier in $PRIVILEGE_TIERS. Any other SID is
-      an unknown group (Operator, with a warning), even if its GroupName is one of
-      the English names: with a SID present, the name is not trusted.
+      The canonical name then gives the tier in $PRIVILEGE_TIERS.
+      Unknown GroupSid - classified Operator, with a warning: any SID that is none
+      of the above (a custom group passed to Get-PrivilegedUsers.ps1 -Groups, a
+      typo, a group of another forest) is an unknown group. The warning reads
+      "privileged-users: group '<GroupName> (<GroupSid>)' is not in the privilege
+      table - treated as Operator". Operator, not None: the group was audited as
+      sensitive, so None would understate it. Not DomainEquivalent either: nothing
+      in the CSV proves it. This holds even when GroupName is one of the English
+      names: with a SID present, the name is not trusted (a group renamed "Domain
+      Admins" is not Domain Admins). Add a group the audit scope relies on to the
+      tables with a justification, and say so in the report.
       A CSV without the GroupSid column (Get-PrivilegedUsers.ps1 of v1.4.1 and
       earlier) is classified by GroupName, with the warning "GroupSid column
       missing: classification by name, unreliable on non-English domains" - on
@@ -296,6 +309,23 @@ $GROUP_BY_DOMAIN_RID = @{
     '527' = 'Enterprise Key Admins'
 }
 $GROUPS_BY_NAME_ONLY = @('DnsAdmins')
+
+# Output columns, defined once: used for a populated report and for the
+# header-only file written when no account triggers a rule.
+$COLUMNS = @(
+    'Severity'
+    'SamAccountName'
+    'PrivilegeLevel'
+    'PrivilegedGroups'
+    'Reports'
+    'ReportCount'
+    'RulesTriggered'
+    'Justification'
+    'Kerberoast'
+    'PasswordNeverExpires'
+    'Inactive'
+    'AdminCountOrphan'
+)
 
 $PRIVILEGE_RANK = @{ 'DomainEquivalent' = 2; 'Operator' = 1; 'None' = 0 }
 $SEVERITY_RANK  = @{ 'Critical' = 0; 'High' = 1; 'Medium' = 2; 'Low' = 3; 'Info' = 4 }
@@ -634,21 +664,33 @@ foreach ($s in @('Critical', 'High', 'Medium', 'Low', 'Info')) {
     $counts[$s] = @($sorted | Where-Object { $_.Severity -eq $s }).Count
 }
 
-if ($sorted.Count -gt 0) {
-    try {
+# Always write a file: the header line only when no account triggers a rule, so
+# that "ran, nothing to correlate" cannot be mistaken for "not run" - the same
+# contract as the four detection scripts.
+try {
+    if ($sorted.Count -eq 0) {
+        # VERIFY-ON-FIRST-RUN: header-only file under Windows PowerShell 5.1 on
+        # lab.local (one line, BOM) - covered by the Pester tests under pwsh 7 only.
+        $header = ($COLUMNS | ForEach-Object { '"{0}"' -f $_ }) -join ','
+        Set-Content -LiteralPath $OutputPath -Value $header -Encoding UTF8
+    }
+    else {
         # -NoTypeInformation is required on 5.1 and obsolete (warns) on 7.
         $exportParams = @{ LiteralPath = $OutputPath; Encoding = 'UTF8' }
         if ($PSVersionTable.PSVersion.Major -lt 6) { $exportParams.NoTypeInformation = $true }
-        $sorted | Export-Csv @exportParams
+        $sorted | Select-Object $COLUMNS | Export-Csv @exportParams
     }
-    catch {
-        throw "Failed to write CSV to '$OutputPath': $($_.Exception.Message)"
-    }
-    Write-Host ("{0} account(s) listed ({1}). Report written to: {2}" -f $sorted.Count,
-        (($counts.Keys | ForEach-Object { '{0} {1}' -f $counts[$_], $_ }) -join ', '), $OutputPath)
+}
+catch {
+    throw "Failed to write CSV to '$OutputPath': $($_.Exception.Message)"
+}
+
+if ($sorted.Count -eq 0) {
+    Write-Host "0 result(s): no account triggered a rule. Header-only CSV written to: $OutputPath"
 }
 else {
-    Write-Host 'No account triggered a rule.'
+    Write-Host ("{0} account(s) listed ({1}). Report written to: {2}" -f $sorted.Count,
+        (($counts.Keys | ForEach-Object { '{0} {1}' -f $counts[$_], $_ }) -join ', '), $OutputPath)
 }
 Write-Host ("{0} account(s) present in the inputs triggered no rule and are not listed." -f $unlisted)
 if ($notEvaluated.Count -gt 0) {
