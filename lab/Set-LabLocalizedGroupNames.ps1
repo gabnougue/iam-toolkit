@@ -67,9 +67,9 @@
     Requires the ActiveDirectory module and the right to rename the three groups
     (Domain Admins / Enterprise Admins on the lab).
 
-    The names are those of a French Windows Server as documented; whether a real
-    French DC spells the apostrophe as U+0027 or U+2019 has not been checked. The
-    scenario only needs a non-English name with an accent and an apostrophe.
+    The exact spelling on a real French DC has not been checked against one - in
+    particular whether the apostrophe is U+0027 or U+2019. The scenario only needs
+    non-English names with an accent and an apostrophe.
 
     Validation status: written without a DC, December 2026.
     VERIFY-ON-FIRST-RUN: first run on lab.local - Renamed = 3; second run
