@@ -50,6 +50,7 @@ function Find-AdStubObject {
     foreach ($o in $script:Directory) {
         if ($ObjectClass -and $o.ObjectClass -ne $ObjectClass) { continue }
         $keys = @($o.DistinguishedName, $o.SamAccountName, $o.Name)
+        if ($o.PSObject.Properties['ObjectGUID'] -and $o.ObjectGUID) { $keys += [string]$o.ObjectGUID }
         if ($o.PSObject.Properties['SID'] -and $o.SID) { $keys += $o.SID.Value }
         if ($o.PSObject.Properties['objectSid'] -and $o.objectSid) { $keys += $o.objectSid.Value }
         foreach ($k in $keys) {
@@ -105,6 +106,34 @@ function Get-ADGroup {
             })
         }
         throw "AD stub: unsupported Get-ADGroup call ($(@($b.Keys) -join ', '))."
+    }
+}
+
+function Set-ADGroup {
+    # Only -SamAccountName is supported (lab/Set-LabLocalizedGroupNames.ps1).
+    [CmdletBinding(SupportsShouldProcess)]
+    param($Identity, [string]$SamAccountName, [string]$Server)
+    Invoke-AdStub 'Set-ADGroup' $PSBoundParameters {
+        param($b)
+        $o = Find-AdStubObject -Identity ([string]$b.Identity) -ObjectClass 'group'
+        if ($b.ContainsKey('SamAccountName')) { $o.SamAccountName = $b.SamAccountName }
+    }
+}
+
+function Rename-ADObject {
+    # Renames the CN (Name and first RDN of the DN). Refuses, as a DC does, an
+    # object whose systemFlags carry FLAG_DOMAIN_DISALLOW_RENAME (0x08000000).
+    [CmdletBinding(SupportsShouldProcess)]
+    param($Identity, [string]$NewName, [string]$Server)
+    Invoke-AdStub 'Rename-ADObject' $PSBoundParameters {
+        param($b)
+        $o = Find-AdStubObject -Identity ([string]$b.Identity)
+        if ($o.PSObject.Properties['systemFlags'] -and ([int64]$o.systemFlags -band 0x08000000)) {
+            throw 'A system flag has been set on the object and does not allow the object to be moved or renamed.'
+        }
+        $parent = ([string]$o.DistinguishedName) -replace '^CN=(\\,|[^,])*,', ''
+        $o.Name = $b.NewName
+        $o.DistinguishedName = 'CN={0},{1}' -f $b.NewName, $parent
     }
 }
 

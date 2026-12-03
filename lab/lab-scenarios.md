@@ -775,25 +775,50 @@ every membership-based control misses.
 
 ## Scenario 17 — Localised Domain Controller (Group Names Not in English)
 
-**Status**: written December 2026, **not yet run on the lab**. Every value below is
-expected, not measured. The "computed" values were obtained by applying the renaming
-to the 29-Nov-2026 sample results and running `Get-CorrelatedRisks.ps1` on them.
+**Status**: written December 2026, **partly run** on lab.local on 3-Dec-2026: the
+first version of the script (three groups) stopped at step 2 — `Rename-ADObject`
+refused on Backup Operators, see below. Every other value below is expected, not
+measured. The "computed" values were obtained by applying the renaming to the
+29-Nov-2026 sample results and running `Get-CorrelatedRisks.ps1` on them.
 
-**Personas**: no new account. The scenario renames three existing groups to their
+**Personas**: no new account. The scenario renames four existing groups to their
 real French names with `lab/Set-LabLocalizedGroupNames.ps1`:
 
-| SID                  | English name        | French name (lab)                    |
-|----------------------|---------------------|--------------------------------------|
-| `<domain SID>-512`   | `Domain Admins`     | `Admins du domaine`                  |
-| `S-1-5-32-551`       | `Backup Operators`  | `Opérateurs de sauvegarde`           |
-| `<domain SID>-519`   | `Enterprise Admins` | `Administrateurs de l'entreprise`    |
+| SID                  | English name        | French name (lab)                    | Renamed          |
+|----------------------|---------------------|--------------------------------------|------------------|
+| `<domain SID>-512`   | `Domain Admins`     | `Admins du domaine`                  | sAMAccountName + CN |
+| `S-1-5-32-551`       | `Backup Operators`  | `Opérateurs de sauvegarde`           | sAMAccountName only |
+| `<domain SID>-519`   | `Enterprise Admins` | `Administrateurs de l'entreprise`    | sAMAccountName + CN |
+| `<domain SID>-518`   | `Schema Admins`     | `Administrateurs du schéma`          | sAMAccountName + CN |
 
-Both `sAMAccountName` and CN are renamed. The accent (`é`, U+00E9) and the apostrophe
-(ASCII, U+0027) are deliberate: they exercise the encoding of every output (CSV,
-Markdown summary, console) and an apostrophe inside a group name and a path. The
-script builds them with `[char]` codes and stays pure ASCII. Nothing else changes:
-memberships, ACLs and AdminSDHolder are untouched. Enterprise Admins is a forest-root
-group; lab.local is a single-domain forest, so its SID is `<domain SID>-519`.
+**Why Backup Operators keeps its CN.** Measured on lab.local, 3-Dec-2026: its
+`systemFlags` is `0x8C000000` (DISALLOW_DELETE | DOMAIN_DISALLOW_RENAME |
+DOMAIN_DISALLOW_MOVE) and `Rename-ADObject` fails with "A system flag has been set on
+the object and does not allow the object to be moved or renamed" — after the
+accented `sAMAccountName` had been accepted, leaving the group half-renamed. `-Revert`
+restored that state, then `Unchanged = 3`. The script now reads `systemFlags` and,
+when `FLAG_DOMAIN_DISALLOW_RENAME` (0x08000000) is set, renames the `sAMAccountName`
+only and says so: `CN locked by systemFlags: sAMAccountName only`. Schema Admins is
+added so an accented letter still lands in a CN, hence in a DN.
+
+**What the simulation does not reproduce.** On a real localised DC the builtin groups
+are created with localised names at promotion, CN included. On the lab, Backup
+Operators has a French `sAMAccountName` and an English CN / DN. What each tool reads:
+
+| Output                                           | Property read            | Backup Operators on the lab |
+|--------------------------------------------------|--------------------------|-----------------------------|
+| `Get-PrivilegedUsers` `GroupName`                | `sAMAccountName`         | French                      |
+| `Get-PrivilegedUsers` `MembershipPaths`          | `Name` (CN) of each intermediate group | — (nested in no audited group) |
+| `Get-CorrelatedRisks` `PrivilegedGroups`         | `GroupName` of the CSV, so `sAMAccountName` | French      |
+| `Get-DangerousAdPermissions` `TargetName`        | internal English label   | English                     |
+| `Get-DangerousAdPermissions` `TargetDN`          | DN (CN)                  | English                     |
+
+The accent (`é`, U+00E9) and the apostrophe (ASCII, U+0027) are deliberate: they
+exercise the encoding of every output (CSV, Markdown summary, console) and an
+apostrophe inside a group name, a path and a DN. The script builds them with `[char]`
+codes and stays pure ASCII. Nothing else changes: memberships, ACLs and AdminSDHolder
+are untouched. Enterprise Admins and Schema Admins are forest-root groups; lab.local
+is a single-domain forest, so their SIDs are `<domain SID>-519` and `-518`.
 
 **Real-world context**: a Windows Server installed in French, Spanish or German
 creates its built-in groups under localised names. Public-sector and mid-market
@@ -815,20 +840,24 @@ the exact commands are in the lab session runbook):
    new columns: `GroupSid` filled on every row (`S-1-5-32-5xx` or
    `S-1-5-21-...-RID`), `MemberSid` filled, ending in `-500` on the five `labadmin`
    rows.
-2. **Localise.** `.\lab\Set-LabLocalizedGroupNames.ps1` → `Renamed = 3`. Run it
-   again → `Renamed = 0`, `Unchanged = 3`.
+2. **Localise.** `.\lab\Set-LabLocalizedGroupNames.ps1` → `Renamed = 4`, with one
+   `CN locked by systemFlags` line, for `S-1-5-32-551`. Run it again →
+   `Renamed = 0`, `Unchanged = 4`.
 3. **Before the fix.** Run the v1.4.1 script, extracted from `origin/main` to a file
-   outside the clone. Expected: three warnings (`Group 'Domain Admins' not found`,
-   `Group 'Backup Operators' not found`, `Group 'Enterprise Admins' not found`);
-   **8 rows instead of 16** — the 5 Domain Admins rows, the 2 Backup Operators rows and
-   the Enterprise Admins row of `labadmin` are gone. What remains:
+   outside the clone. It looks groups up with `Get-ADGroup -Identity <English
+   name>`, which matches the `sAMAccountName` — so Backup Operators is lost too,
+   although its CN is still English. Expected: four warnings (`Group 'Domain Admins'
+   not found`, `Group 'Backup Operators' not found`, `Group 'Enterprise Admins' not
+   found`, `Group 'Schema Admins' not found`); **7 rows instead of 16** — the 5
+   Domain Admins rows, the 2 Backup Operators rows and the Enterprise Admins and
+   Schema Admins rows of `labadmin` are gone. What remains:
    - `aceo` / Account Operators;
    - 5 Administrators rows, which still show the privilege as nested — the loss is
      easy to miss:
      - `jadams`, `mlefevre`: `via Admins du domaine; via Admins du domaine > GG-IT-Admins`
      - `svc-backup`, `svc-legacy`: `via Admins du domaine`
      - `labadmin`: `Direct; via Administrateurs de l'entreprise; via Admins du domaine`
-   - `labadmin` / Group Policy Creator Owners and Schema Admins.
+   - `labadmin` / Group Policy Creator Owners.
 
    Correlation on that CSV (computed): still 17 rows, but **2 Critical instead of
    4** (2 Critical, 0 High, 4 Medium, 8 Low, 3 Info). `svc-sql` and
@@ -836,11 +865,13 @@ the exact commands are in the lab session runbook):
    Backup Operators only, so their privilege disappears and their `AdminCount = 1`
    turns them into "orphans". `svc-backup` and `svc-legacy` stay Critical through
    their nested Administrators rows; `labadmin` stays Info (R10) through
-   Administrators.
+   Administrators, with `PrivilegedGroups = Administrators; Group Policy Creator
+   Owners`.
 4. **After the fix.** Run the current `Get-PrivilegedUsers.ps1`. Expected: no
    group-not-found warning; **16 rows**, the same as step 1 except:
-   - `GroupName` is localised on 8 rows: `Admins du domaine` (5), `Opérateurs de
-     sauvegarde` (2), `Administrateurs de l'entreprise` (1);
+   - `GroupName` is localised on 9 rows: `Admins du domaine` (5), `Opérateurs de
+     sauvegarde` (2), `Administrateurs de l'entreprise` (1), `Administrateurs du
+     schéma` (1);
    - `MembershipPaths` carries the French names on the 5 Administrators rows that go
      through Domain Admins or Enterprise Admins; for `labadmin` the paths are also
      re-ordered by the alphabetical tie-break: `Direct; via Administrateurs de
@@ -848,23 +879,29 @@ the exact commands are in the lab session runbook):
      Enterprise Admins`);
    - `GroupSid` and `MemberSid` are identical to step 1.
 
-   Check with a three-name mapping table, comparing paths as sets (so the
+   Check with a four-name mapping table, comparing paths as sets (so the
    re-ordering does not count as a difference) — see the runbook.
 
-   Encoding: the CSV read as UTF-8 shows `Opérateurs de sauvegarde` and
-   `Administrateurs de l'entreprise` intact, in GroupName and in MembershipPaths, with
-   no `Ã©`.
+   Encoding: the CSV read as UTF-8 shows the French names intact, in GroupName and
+   in MembershipPaths, with no `Ã©`.
 
    Correlation on that CSV (computed): the same 17 rows and rules as the 29-Nov-2026
    sample (4 Critical, 0 High, 4 Medium, 6 Low, 3 Info), no `GroupSid column missing`
    warning. `PrivilegedGroups` shows the French names — `Opérateurs de sauvegarde` for
-   `svc-sql` and `sysadmin-legacy`, `Administrateurs de l'entreprise; Administrators;
-   Admins du domaine; Group Policy Creator Owners; Schema Admins` for `labadmin`. The
-   Markdown summary lists only the Critical and High accounts: it shows `Opérateurs de
-   sauvegarde` (twice), and `Administrateurs de l'entreprise` does not appear there
+   `svc-sql` and `sysadmin-legacy`, `Administrateurs de l'entreprise; Administrateurs
+   du schéma; Administrators; Admins du domaine; Group Policy Creator Owners` for
+   `labadmin`. The Markdown summary lists only the Critical and High accounts: it
+   shows `Opérateurs de sauvegarde` and `Admins du domaine` (twice each); neither
+   `Administrateurs de l'entreprise` nor `Administrateurs du schéma` appears there
    (`labadmin` is Info).
-5. **Revert.** `.\lab\Set-LabLocalizedGroupNames.ps1 -Revert` → `Renamed = 3`; again
-   → `Unchanged = 3`. Re-run `Get-PrivilegedUsers.ps1`: identical, line for line, to
+
+   `Get-DangerousAdPermissions.ps1` (groups resolved by SID): expected the same 14
+   rows as Step 11 (13 Critical, 1 Medium), same allowlist report, no warning.
+   `TargetName` keeps the internal English label; `TargetDN` carries the French CN for
+   Domain Admins, Enterprise Admins and Schema Admins, and stays
+   `CN=Backup Operators,CN=Builtin,...`.
+5. **Revert.** `.\lab\Set-LabLocalizedGroupNames.ps1 -Revert` → `Renamed = 4`; again
+   → `Unchanged = 4`. Re-run `Get-PrivilegedUsers.ps1`: identical, line for line, to
    step 1.
 
 **Always revert before re-running the seed**: `seed-test-users.ps1` adds members to
@@ -879,9 +916,10 @@ unreliable on non-English domains" — only for a CSV written before the column
 existed.
 
 **Limits** — what this scenario does not prove:
-- **No real DC installed in another language.** Three groups are renamed; every
-  other group keeps its English name, and the exact typography of a real French DC
-  (apostrophe U+0027 or U+2019) has not been checked.
+- **No real DC installed in another language.** Four groups are renamed; every
+  other group keeps its English name, the builtin group keeps its English CN (a real
+  localised DC localises it at promotion), and the exact typography of a real French
+  DC (apostrophe U+0027 or U+2019) has not been checked.
 - **DnsAdmins on a non-English DC**: whether its name is localised has not been
   verified. If it is, `Get-PrivilegedUsers.ps1` skips it with a warning.
 - **Multi-domain forest**: never run. The forest-root lookup of Enterprise Admins,

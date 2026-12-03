@@ -51,12 +51,18 @@ BeforeAll {
     # default of the test double). Present: the groups below. Absent on purpose:
     # Server Operators (fixed SID, to check the warning) and DnsAdmins (no DNS role).
     function Set-LocalisedDirectory {
-        param([switch]$WithDnsAdmins)
+        param([switch]$WithDnsAdmins, [switch]$LabBuiltinCn)
         $jadams   = New-User 'jadams'   'S-1-5-21-1-2-3-1104'
         $admin    = New-User 'labadmin' 'S-1-5-21-1-2-3-500'
         $svcSql   = New-User 'svc-sql'  'S-1-5-21-1-2-3-1120'
         $da       = New-Group 'Admins du domaine'        'S-1-5-21-1-2-3-512' -Member @($jadams.DistinguishedName, $admin.DistinguishedName)
         $bo       = New-Group $script:BoName             'S-1-5-32-551' 'CN=Builtin,DC=t,DC=local' -Member @($svcSql.DistinguishedName)
+        if ($LabBuiltinCn) {
+            # As on lab.local after Set-LabLocalizedGroupNames: the builtin group's CN
+            # is locked by systemFlags, only its sAMAccountName is French.
+            $bo.Name = 'Backup Operators'
+            $bo.DistinguishedName = 'CN=Backup Operators,CN=Builtin,DC=t,DC=local'
+        }
         $ea       = New-Group $script:EaName             'S-1-5-21-1-2-3-519' -Member @($admin.DistinguishedName)
         # As on a real DC: Domain Admins and Enterprise Admins nested in Administrators.
         $adm      = New-Group 'Administrateurs'          'S-1-5-32-544' 'CN=Builtin,DC=t,DC=local' -Member @($da.DistinguishedName, $ea.DistinguishedName)
@@ -175,6 +181,16 @@ Describe 'Accented and apostrophe group names' {
         $adm = @($rows | Where-Object { $_.SamAccountName -eq 'labadmin' -and $_.GroupSid -eq 'S-1-5-32-544' })
         $adm.Count | Should -Be 1
         $adm[0].MembershipPaths | Should -BeExactly ('via ' + $EaName + '; via Admins du domaine')
+    }
+}
+
+Describe 'GroupName source' {
+    It 'is the sAMAccountName, not the CN (builtin group renamed by sAMAccountName only, as on the lab)' {
+        Reset-AdStub; Set-LocalisedDirectory -LabBuiltinCn
+        $r = Invoke-Sut
+        $bo = @($r.Rows | Where-Object GroupSid -eq 'S-1-5-32-551')
+        $bo.Count | Should -Be 1
+        $bo[0].GroupName | Should -BeExactly $BoName
     }
 }
 

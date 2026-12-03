@@ -134,8 +134,8 @@
       domaine", Backup Operators "Operateurs de sauvegarde" (with an e acute,
       omitted here to keep this file ASCII) and Enterprise Admins "Administrateurs
       de l'entreprise". A lookup by English name finds nothing there, and the group
-      silently drops out of the audit. The
-      13 default groups are therefore resolved by SID:
+      silently drops out of the audit. The 13 default groups are therefore resolved
+      by SID:
         Domain scope, <domain SID>-<RID>:
           512 Domain Admins, 517 Cert Publishers, 520 Group Policy Creator Owners,
           526 Key Admins
@@ -155,14 +155,25 @@
       against it (-Server <root domain>). Not tested: the lab is a single-domain
       forest. Members of those groups from other domains may then fail to resolve
       (one warning per member).
+      Which name goes where:
+        GroupName       - the audited group's sAMAccountName (its Name / CN only
+                          when sAMAccountName is empty).
+        MembershipPaths - the Name (CN) of each intermediate group.
+      On a real DC the two agree. On the lab they differ for Backup Operators:
+      its CN is locked by systemFlags (FLAG_DOMAIN_DISALLOW_RENAME), so
+      Set-LabLocalizedGroupNames.ps1 renames its sAMAccountName only - GroupName
+      is French, the CN and DN stay English. Backup Operators is nested in no
+      audited group, so no path shows it either way.
       Limits of what has been checked:
         - DnsAdmins on a non-English DC: whether its sAMAccountName is localised
           has not been verified. If it is, the lookup by name finds nothing and
           the group is skipped with the warning above - never silently, but the
           group is not audited.
         - No test on a real DC installed in another language. The lab simulates a
-          French DC by renaming three groups (lab/Set-LabLocalizedGroupNames.ps1,
-          scenario 17); every other group keeps its English name there.
+          French DC by renaming four groups (lab/Set-LabLocalizedGroupNames.ps1,
+          scenario 17); every other group keeps its English name there, and the
+          builtin group keeps its English CN (a real French DC localises the CN
+          of builtin groups at promotion).
         - Multi-domain forest: never run. The forest-root lookup and the walk of
           cross-domain members are untested code.
 
@@ -267,7 +278,7 @@
       a test double of the ActiveDirectory module (localised directory, missing
       Server Operators, missing DnsAdmins). VERIFY-ON-FIRST-RUN on lab.local,
       lab/lab-scenarios.md scenario 17: 16 rows with English names (non-regression
-      above), then 16 rows on the localised lab with the three localised GroupName
+      above), then 16 rows on the localised lab with four localised GroupName
       values (accent and apostrophe intact in the CSV), then -Revert. Never run:
       the child-domain path.
 

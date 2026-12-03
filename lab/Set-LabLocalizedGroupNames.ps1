@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-    Simulates a localised (French) domain controller on the lab by renaming three
-    privileged groups to their French names, or restores the English names with
+    Simulates a localised (French) domain controller on the lab by giving four
+    privileged groups their French names, or restores the English names with
     -Revert.
 
 .DESCRIPTION
@@ -13,19 +13,42 @@
       Domain Admins      (<domain SID>-512)  ->  Admins du domaine
       Backup Operators   (S-1-5-32-551)      ->  Operateurs de sauvegarde, with an
                                                  e acute on the first e (U+00E9)
+                                                 - sAMAccountName only, see below
       Enterprise Admins  (<domain SID>-519)  ->  Administrateurs de l'entreprise
+      Schema Admins      (<domain SID>-518)  ->  Administrateurs du schema, with an
+                                                 e acute on the second e (U+00E9)
 
-    Both the sAMAccountName and the CN (the object's RDN, hence its Name and its
-    DistinguishedName) are changed. The French names are the real ones, accent and
-    apostrophe included, so the scenario also exercises the encoding of every
-    output (CSV, Markdown summary, console) and an apostrophe in a group name. The
-    accented letter is built with [char]0xE9: this file stays pure ASCII, because
-    Windows PowerShell 5.1 reads BOM-less scripts as ANSI. The apostrophe is the
-    ASCII one (U+0027).
+    For Domain Admins, Enterprise Admins and Schema Admins (CN=Users), both the
+    sAMAccountName and the CN (the object's RDN, hence its Name and its
+    DistinguishedName) are changed. Schema Admins is there to put an accented
+    letter in a CN, hence in a DistinguishedName.
 
-    Enterprise Admins lives in the forest root domain. lab.local is a single-domain
-    forest, so its SID is <domain SID>-519; the script refuses to run in a domain
-    that is not the forest root.
+    Backup Operators (CN=Builtin) gets its sAMAccountName renamed only. Its
+    systemFlags carry FLAG_DOMAIN_DISALLOW_RENAME (0x08000000): measured on
+    lab.local, 3-Dec-2026, systemFlags = 0x8C000000 (DISALLOW_DELETE |
+    DOMAIN_DISALLOW_RENAME | DOMAIN_DISALLOW_MOVE), and Rename-ADObject failed with
+    "A system flag has been set on the object and does not allow the object to be
+    moved or renamed" - after the sAMAccountName had been accepted. The script now
+    reads systemFlags first: when that bit is set it renames the sAMAccountName
+    only and says so ("CN locked by systemFlags: sAMAccountName only").
+
+    What the simulation does not reproduce: on a real localised DC the builtin
+    groups are created with localised names at promotion, CN included (for
+    instance CN=Operateurs de sauvegarde,CN=Builtin, with the accent). Here the
+    builtin group keeps CN=Backup Operators, so its Name and DistinguishedName stay
+    English while its sAMAccountName is French. A tool that reads the CN or the DN
+    of a builtin group sees the English name on the lab and would see the French
+    one on a real French DC.
+
+    The French names are the real ones, accent and apostrophe included, so the
+    scenario also exercises the encoding of every output (CSV, Markdown summary,
+    console) and an apostrophe in a group name. The accented letter is built with
+    [char]0xE9: this file stays pure ASCII, because Windows PowerShell 5.1 reads
+    BOM-less scripts as ANSI. The apostrophe is the ASCII one (U+0027).
+
+    Enterprise Admins and Schema Admins live in the forest root domain. lab.local
+    is a single-domain forest, so their SIDs are <domain SID>-519 and -518; the
+    script refuses to run in a domain that is not the forest root.
 
     The groups are found by SID, never by name, so the script works in both
     directions and is idempotent: a group that already carries the target name is
@@ -35,7 +58,11 @@
     AdminSDHolder. SDProp does not care about a group's name.
 
 .PARAMETER Revert
-    Restore the English names (Domain Admins, Backup Operators, Enterprise Admins).
+    Restore the English names (Domain Admins, Backup Operators, Enterprise Admins,
+    Schema Admins). Same rule as above: the sAMAccountName only on a group whose CN
+    is locked by systemFlags. -Revert also repairs a half-renamed state (one name
+    changed, the other not) - measured on lab.local, 3-Dec-2026, after the failed
+    first run.
 
 .PARAMETER Server
     Specific domain controller to write to. If omitted, the nearest DC is used.
@@ -45,7 +72,8 @@
 
 .EXAMPLE
     .\lab\Set-LabLocalizedGroupNames.ps1
-    Renames the three groups to their French names.
+    Renames the four groups to their French names (Backup Operators: sAMAccountName
+    only).
 
 .EXAMPLE
     .\lab\Set-LabLocalizedGroupNames.ps1 -Revert
@@ -57,26 +85,34 @@
 
 .OUTPUTS
     One summary object: Marker ([SEEDED-LAB]), Mode (Localise / Revert), Renamed,
-    Unchanged, and Groups (one line per group: SID, old name, new name, action).
+    Unchanged, and Groups (one line per group: SID, old name, new name, Scope -
+    Full or SamAccountNameOnly - and action).
 
 .NOTES
     Run -Revert before re-running lab/seed-test-users.ps1: the seed adds members to
     "Domain Admins" and "Backup Operators" by name and fails on the renamed groups.
     Same for the lab-setup.md checks that filter on "Domain Admins".
 
-    Requires the ActiveDirectory module and the right to rename the three groups
+    Requires the ActiveDirectory module and the right to rename the four groups
     (Domain Admins / Enterprise Admins on the lab).
 
     The exact spelling on a real French DC has not been checked against one - in
     particular whether the apostrophe is U+0027 or U+2019. The scenario only needs
     non-English names with an accent and an apostrophe.
 
-    Validation status: written without a DC, December 2026.
-    VERIFY-ON-FIRST-RUN: first run on lab.local - Renamed = 3; second run
-    Renamed = 0 / Unchanged = 3; -Revert Renamed = 3; -Revert again Unchanged = 3.
-    Also to measure: that Rename-ADObject is accepted on the builtin Backup
-    Operators group (CN=Builtin), that a sAMAccountName with an accented letter and
-    an apostrophe is accepted, and that the names read back intact.
+    Validation status:
+      Measured on lab.local, 3-Dec-2026 (three-group version): Rename-ADObject
+      refused on Backup Operators (systemFlags, see above); the accented
+      sAMAccountName was accepted; -Revert restored the half-renamed state, then
+      Unchanged = 3.
+      VERIFY-ON-FIRST-RUN (four-group version): first run Renamed = 4, with the
+      "CN locked by systemFlags" line for S-1-5-32-551 only; second run
+      Renamed = 0 / Unchanged = 4; -Revert Renamed = 4; -Revert again
+      Unchanged = 4. Also to measure: that systemFlags is read back through
+      Get-ADGroup -Properties systemFlags, that Schema Admins (CN=Users) accepts
+      the CN rename with an accented letter, that the apostrophe is accepted in
+      the Enterprise Admins sAMAccountName and CN, and that all names read back
+      intact.
 #>
 
 [CmdletBinding(SupportsShouldProcess)]
@@ -115,8 +151,8 @@ if ($domainName -ne 'lab.local' -and -not $Force) {
 
 $domainSid = [string]$domain.DomainSID.Value
 
-# Enterprise Admins is a forest-root group: its SID is <root domain SID>-519.
-# Only the single-domain case (domain = forest root) is supported.
+# Enterprise Admins and Schema Admins are forest-root groups: <root domain SID>-519
+# and -518. Only the single-domain case (domain = forest root) is supported.
 try {
     $forest = Get-ADForest @adParams
 }
@@ -124,7 +160,7 @@ catch {
     throw "Failed to read the forest: $($_.Exception.Message)"
 }
 if (-not [string]::Equals([string]$forest.RootDomain, $domainName, [System.StringComparison]::OrdinalIgnoreCase)) {
-    throw "Domain '$domainName' is not the forest root ('$($forest.RootDomain)'): Enterprise Admins cannot be renamed from here. This lab helper supports a single-domain forest only."
+    throw "Domain '$domainName' is not the forest root ('$($forest.RootDomain)'): Enterprise Admins and Schema Admins cannot be renamed from here. This lab helper supports a single-domain forest only."
 }
 
 # French names built from ASCII source: [char]0xE9 is e acute, [char]0x27 the
@@ -137,7 +173,12 @@ $targets = @(
     @{ Sid = "$domainSid-512"; English = 'Domain Admins';     Localised = 'Admins du domaine' }
     @{ Sid = 'S-1-5-32-551';   English = 'Backup Operators';  Localised = ('Op{0}rateurs de sauvegarde' -f $E_ACUTE) }
     @{ Sid = "$domainSid-519"; English = 'Enterprise Admins'; Localised = ('Administrateurs de l{0}entreprise' -f $APOSTROPHE) }
+    @{ Sid = "$domainSid-518"; English = 'Schema Admins';     Localised = ('Administrateurs du sch{0}ma' -f $E_ACUTE) }
 )
+
+# systemFlags bit that forbids renaming the object (its CN). Set on the builtin
+# groups (measured on lab.local: 0x8C000000 on Backup Operators).
+$FLAG_DOMAIN_DISALLOW_RENAME = 0x08000000
 
 $mode = if ($Revert) { 'Revert' } else { 'Localise' }
 Write-Host "$MARKER Set-LabLocalizedGroupNames - mode $mode on $domainName" -ForegroundColor Cyan
@@ -150,7 +191,7 @@ foreach ($t in $targets) {
     $wanted = if ($Revert) { $t.English } else { $t.Localised }
 
     try {
-        $group = Get-ADGroup -Identity $t.Sid @adParams
+        $group = Get-ADGroup -Identity $t.Sid -Properties systemFlags @adParams
     }
     catch {
         throw "Group with SID $($t.Sid) ($($t.English)) not found: $($_.Exception.Message)"
@@ -159,19 +200,35 @@ foreach ($t in $targets) {
     $currentSam = [string]$group.SamAccountName
     $currentCn  = [string]$group.Name
 
-    if ($currentSam -ceq $wanted -and $currentCn -ceq $wanted) {
+    # VERIFY-ON-FIRST-RUN: systemFlags read back through -Properties systemFlags.
+    # Absent attribute = no flag.
+    $systemFlags = 0
+    if ($group.PSObject.Properties['systemFlags'] -and $null -ne $group.systemFlags) {
+        $systemFlags = [int64]$group.systemFlags
+        # systemFlags is a signed 32-bit attribute: 0x8C000000 reads back negative.
+        if ($systemFlags -lt 0) { $systemFlags += 4294967296 }
+    }
+    $cnLocked = ($systemFlags -band $FLAG_DOMAIN_DISALLOW_RENAME) -ne 0
+    $scope    = if ($cnLocked) { 'SamAccountNameOnly' } else { 'Full' }
+
+    $done = if ($cnLocked) { $currentSam -ceq $wanted } else { $currentSam -ceq $wanted -and $currentCn -ceq $wanted }
+    if ($done) {
         $unchanged++
-        $report.Add([PSCustomObject]@{ Sid = $t.Sid; From = $currentSam; To = $wanted; Action = 'Unchanged' })
+        $report.Add([PSCustomObject]@{ Sid = $t.Sid; From = $currentSam; To = $wanted; Scope = $scope; Action = 'Unchanged' })
         Write-Host "$MARKER $($t.Sid): '$currentSam' already in place - unchanged."
         continue
     }
 
-    if ($PSCmdlet.ShouldProcess("$($group.DistinguishedName) ($($t.Sid))", "Rename to '$wanted' (sAMAccountName and CN)")) {
+    $what = if ($cnLocked) { "Rename to '$wanted' (sAMAccountName only, CN locked by systemFlags)" } else { "Rename to '$wanted' (sAMAccountName and CN)" }
+    if ($PSCmdlet.ShouldProcess("$($group.DistinguishedName) ($($t.Sid))", $what)) {
+        if ($cnLocked) {
+            Write-Host ("{0} {1}: CN locked by systemFlags (0x{2:X8}): sAMAccountName only. CN stays '{3}'." -f $MARKER, $t.Sid, $systemFlags, $currentCn) -ForegroundColor Yellow
+        }
         try {
             if ($currentSam -cne $wanted) {
                 Set-ADGroup -Identity $t.Sid -SamAccountName $wanted @adParams
             }
-            if ($currentCn -cne $wanted) {
+            if (-not $cnLocked -and $currentCn -cne $wanted) {
                 # The DN changes with the CN: rename by ObjectGUID, not by the old DN.
                 Rename-ADObject -Identity $group.ObjectGUID -NewName $wanted @adParams
             }
@@ -180,7 +237,7 @@ foreach ($t in $targets) {
             throw "Rename of $($t.Sid) ('$currentSam' -> '$wanted') failed: $($_.Exception.Message)"
         }
         $renamed++
-        $report.Add([PSCustomObject]@{ Sid = $t.Sid; From = $currentSam; To = $wanted; Action = 'Renamed' })
+        $report.Add([PSCustomObject]@{ Sid = $t.Sid; From = $currentSam; To = $wanted; Scope = $scope; Action = 'Renamed' })
         Write-Host "$MARKER $($t.Sid): '$currentSam' -> '$wanted'."
     }
 }
