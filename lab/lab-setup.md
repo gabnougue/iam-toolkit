@@ -491,10 +491,18 @@ group, have no SPN and no `PasswordNeverExpires`, which is the point of Scenario
 its 17 rows are unchanged.
 
 Run `Get-InactiveUsers.ps1` **with** `-IncludeNewlyCreated`. Without it every seeded
-account is excluded as too young, the script finds 0 accounts and, like the other
-three historical detectors, writes no file - `Get-CorrelatedRisks.ps1` then reports
-the inactivity input as Unknown, exactly as if the script had not been run
-(observed 29 November 2026).
+account is excluded as too young and the script finds 0 accounts. Up to v1.4.1 it then
+wrote no file, and `Get-CorrelatedRisks.ps1` reported the inactivity input as Unknown,
+exactly as if the script had not been run (observed 29 November 2026). The four
+historical detectors now write a header-only CSV on zero results, which the
+correlation reads as zero findings (measured 3 December 2026 under Windows PowerShell
+5.1: one header line with a BOM per detector, the four inputs read with 0 rows, no
+StrictMode error, a header-only correlation CSV). To check
+the zero-result case, do not rely on the too-young filter: it stops returning 0 rows
+once the seeded accounts are 90 days old (around 25 February 2027 for a lab seeded on
+27 November 2026). Use the date-independent combination instead -
+`-IncludeNewlyCreated -SearchBase "OU=Disabled Users,DC=lab,DC=local"`: the three
+accounts of that OU are disabled, and the lab has no managed service account.
 
 **NOTE on `inactive.csv = 35`.** Because `lastLogonTimestamp` cannot be backdated via
 LDAP (it is owned by the SAM) and every seeded account has `whenCreated = today`, the
@@ -521,6 +529,43 @@ Expected output: **four rows**, `svc-backup`, `svc-legacy`, `svc-sql`,
 `sysadmin-legacy`. Because the `Inactive` predicate matches the whole enabled surface,
 this join reduces to `Privileged ∩ PNE`. If you see those four, the entire toolchain
 is wired correctly.
+
+---
+
+## Step 12 — (Optional) Simulate a localised DC
+
+Run this after Step 11, once the English-name baseline has been checked. It
+reproduces a French domain controller by giving four groups their real French
+names — `Admins du domaine`, `Opérateurs de sauvegarde`, `Administrateurs de
+l'entreprise`, `Administrateurs du schéma` — and shows whether `Get-PrivilegedUsers.ps1` still finds them (it
+resolves them by SID) and keeps the accent and the apostrophe intact in its CSV. Full procedure and measured values:
+[lab-scenarios.md, Scenario 17](lab-scenarios.md#scenario-17--localised-domain-controller-group-names-not-in-english).
+
+```powershell
+.\lab\Set-LabLocalizedGroupNames.ps1          # Renamed = 4 (Backup Operators: sAMAccountName only)
+.\scripts\powershell\Get-PrivilegedUsers.ps1 -OutputPath .\outputs\privileged-localised.csv
+.\lab\Set-LabLocalizedGroupNames.ps1 -Revert  # Renamed = 4 - restores the English names
+```
+
+**Revert before anything else.** The seed (Step 9) and the checks of Step 10 refer to
+`Domain Admins` by name: run `-Revert` before re-running them. The script refuses to
+run outside `lab.local` unless `-Force` is passed, refuses a domain that is not the
+forest root, and touches nothing but the four names (no membership, no ACL, nothing
+on AdminSDHolder).
+
+Measured on 3 December 2026: `Renamed = 4`, then `Unchanged = 4`;
+`Get-PrivilegedUsers.ps1` finds the four renamed groups with no warning (16 rows,
+the same as with English names); `-Revert` gives `Renamed = 4`, then `Unchanged = 4`,
+and the reports return, line for line, to their English-name state.
+
+`Backup Operators` gets its `sAMAccountName` renamed only: its CN is locked by
+`systemFlags`. The first run, with the earlier version of the script, showed it:
+`systemFlags = 0x8C000000`, `Rename-ADObject` refused with "A system flag has been set
+on the object and does not allow the object to be moved or renamed" - after the
+accented `sAMAccountName` had been accepted, leaving the group half-renamed. `-Revert`
+restored that state. The script now reads `systemFlags` and says so (`CN locked by
+systemFlags: sAMAccountName only`). On a real French DC the CN of the builtin groups
+is localised at promotion; the lab does not reproduce that.
 
 ---
 
@@ -569,6 +614,11 @@ Expected behaviour. All seeded users have `whenCreated = today` because the
 `-IncludeNewlyCreated` switch bypasses the too-young filter for lab validation. See
 [lab-scenarios.md, Scenario 7](lab-scenarios.md#scenario-7--too-young-account-negative-test)
 for the full explanation.
+
+### Seed script fails to add members to `Domain Admins` / `Backup Operators`
+
+The groups are probably still renamed by Step 12. Run
+`.\lab\Set-LabLocalizedGroupNames.ps1 -Revert`, then re-run the seed.
 
 ### Time-related authentication failures (Kerberos clock skew)
 

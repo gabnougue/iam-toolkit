@@ -22,8 +22,9 @@
 
     A missing input file is not treated as "no finding": the signals it feeds are
     set to Unknown, the rules that depend on them are not evaluated, a warning is
-    emitted and the script carries on. See .NOTES for the consequence: the detection
-    scripts write no CSV when they find nothing.
+    emitted and the script carries on. A file that is present with zero rows (the
+    detection scripts write a header-only CSV when they find nothing) is read: its
+    signals are False / None and its rules are evaluated. See .NOTES.
 
 .PARAMETER InactiveCsv
     Output of Get-InactiveUsers.ps1. Default: outputs/sample-results/inactive-users.csv.
@@ -31,7 +32,8 @@
 .PARAMETER PrivilegedCsv
     Output of Get-PrivilegedUsers.ps1. Default:
     outputs/sample-results/privileged-users.csv. This file is the only source of the
-    privilege level - AdminCount is never used for it.
+    privilege level - AdminCount is never used for it. The group is identified by
+    the GroupSid column when present, by GroupName otherwise (see .NOTES).
 
 .PARAMETER PneCsv
     Output of Get-PasswordNeverExpires.ps1. Default:
@@ -84,6 +86,8 @@
                         the account's groups wins). Unknown if that CSV is missing.
                         A group absent from the table is treated as Operator, with a
                         warning: it was audited as sensitive, so None would be wrong.
+                        The group is identified by its GroupSid (see "Group
+                        identification" below), not by its name.
       Kerberoast        RC4Exposed (EncryptionType RC4, RC4+AES, DES..., or
                         NotConfigured), AESOnly (AES), None (not in the CSV), or
                         Unknown. An unrecognised EncryptionType is graded RC4Exposed,
@@ -128,17 +132,62 @@
     Output order: severity (Critical > High > Medium > Low > Info), then number of
     reports the account appears in (descending), then SamAccountName.
 
+    Zero results - header-only CSV:
+      The output CSV is always written. When no account triggers a rule it holds
+      the header line only ($COLUMNS), with the same encoding as a populated
+      report, and the console says "0 result(s): no account triggered a rule".
+
+    Group identification - GroupSid first, GroupName as a fallback:
+      Group names are localised ("Admins du domaine" on a French DC); SIDs are not.
+      Each row of privileged-users.csv is mapped to a canonical group by its
+      GroupSid column:
+        S-1-5-32-<RID>             builtin groups: 544 Administrators, 548 Account
+                                   Operators, 549 Server Operators, 550 Print
+                                   Operators, 551 Backup Operators
+        S-1-5-21-<a>-<b>-<c>-<RID> domain groups: 512 Domain Admins, 517 Cert
+                                   Publishers, 518 Schema Admins, 519 Enterprise
+                                   Admins, 520 Group Policy Creator Owners, 526 Key
+                                   Admins, 527 Enterprise Key Admins
+        DnsAdmins                  no fixed RID: classified by name, as
+                                   Get-PrivilegedUsers.ps1 resolves it.
+      The canonical name then gives the tier in $PRIVILEGE_TIERS.
+      Unknown GroupSid - classified Operator, with a warning: any SID that is none
+      of the above (a custom group passed to Get-PrivilegedUsers.ps1 -Groups, a
+      typo, a group of another forest) is an unknown group. The warning reads
+      "privileged-users: group '<GroupName> (<GroupSid>)' is not in the privilege
+      table - treated as Operator". Operator, not None: the group was audited as
+      sensitive, so None would understate it. Not DomainEquivalent either: nothing
+      in the CSV proves it. This holds even when GroupName is one of the English
+      names: with a SID present, the name is not trusted (a group renamed "Domain
+      Admins" is not Domain Admins). Add a group the audit scope relies on to the
+      tables with a justification, and say so in the report.
+      A CSV without the GroupSid column (Get-PrivilegedUsers.ps1 of v1.4.1 and
+      earlier) is classified by GroupName, with the warning "GroupSid column
+      missing: classification by name, unreliable on non-English domains" - on
+      such a domain every group would fall to the unknown-group default (Operator).
+      A row whose GroupSid is empty is classified by name as well, with a warning.
+
     Missing file versus zero findings:
-      The detection scripts write no CSV when they find nothing. A missing file is
-      therefore ambiguous - not run, or run with zero results - and is graded
-      Unknown, never False. To state "ran, found nothing", pass a CSV holding the
-      header line only (or an empty file): it is read as zero rows.
+      The four detection scripts always write their CSV; with no finding it holds
+      the header line only. The two cases are therefore distinct:
+        - file present, zero rows (header-only, or an empty file): status "read",
+          Rows 0. PasswordNeverExpires and Inactive are False, Kerberoast is None,
+          PrivilegeLevel is None for every account; the rules are evaluated.
+        - file absent: status "missing", signals Unknown, never False; the rules
+          that depend on it are not evaluated and are listed in the summary.
+      A missing file now means the script was not run, or its output was not
+      passed here. Detectors of v1.4.1 and earlier wrote no file on zero findings:
+      with their outputs, a missing file stays ambiguous (not run, or nothing
+      found) - rerun the detector to settle it.
+      With zero inactive rows and -TotalEnabledAccounts given, the ratio is 0.0 %:
+      the criterion is applied, and R3 simply matches nobody.
 
     Limits:
-      - The built-in administrator account (RID 500) cannot be recognised: the
-        input CSVs carry no SID, and its name varies (Administrator, labadmin on
-        Azure, renamed by policy). The finding "built-in administrator account in
-        use" is therefore not produced; it stays a manual check.
+      - The built-in administrator account (RID 500) is not recognised: its name
+        varies (Administrator, labadmin on Azure, renamed by policy), and although
+        privileged-users.csv now carries MemberSid, no rule reads it yet. The
+        finding "built-in administrator account in use" is therefore not
+        produced; it stays a manual check.
       - Privilege covers the 13 groups audited by Get-PrivilegedUsers.ps1 only:
         ACL-based rights, Kerberos delegations, GPO rights and AD CS templates are
         not seen. PrivilegeLevel None means "none of those groups", not "harmless".
@@ -160,10 +209,27 @@
       severities, inactivity criterion at 97.2 % (35 / 36) and ignored, 19 accounts
       with no rule not listed (the three ACL fixture accounts among them: this
       script does not read the ACL report).
+      Classification by GroupSid: validated on lab.local, 3-Dec-2026, Windows
+      PowerShell 5.1.20348. On the English-name run, 17 rows (4 Critical, 0 High,
+      4 Medium, 6 Low, 3 Info), 19 accounts with no rule, the CSV identical line
+      for line to the 29-Nov-2026 sample (classification by GroupSid gives the
+      same result as by name on an English domain). On the localised run
+      (scenario 17, four groups renamed), the same 17 rows, severities and rules,
+      no GroupSid warning, PrivilegedGroups carrying the French names intact.
+      On the CSV of the pre-fix Get-PrivilegedUsers (no GroupSid column): the
+      "GroupSid column missing" warning, 2 Critical / 0 High / 4 Medium / 8 Low /
+      3 Info. Also covered by the Pester tests on synthetic CSVs (every SID of the
+      table, DnsAdmins by name, unknown SID, missing column).
       Not exercised by the lab, covered only by tests/Get-CorrelatedRisks.Tests.ps1
       on synthetic CSVs (Pester 5 or later, run under pwsh 7): R3 (discriminating
-      inactivity), R4, R9 (adminCount orphan), a missing input CSV, and
-      -TotalEnabledAccounts omitted.
+      inactivity), R4, R9 (adminCount orphan), a missing input CSV,
+      -TotalEnabledAccounts omitted, and header-only inputs (zero findings: status
+      read, signals False / None, inactivity ratio 0.0 %).
+      Header-only inputs under Windows PowerShell 5.1: validated on lab.local,
+      3-Dec-2026, on the four header-only CSVs of the session - no StrictMode
+      error, the four inputs read with 0 rows, inactivity ratio 0.0 % and
+      criterion Applied, "0 result(s): no account triggered a rule", header-only
+      output CSV (one line, header identical to the populated report).
 #>
 
 [CmdletBinding()]
@@ -191,7 +257,9 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 # ---------------------------------------------------------------------------
-# Privilege tiers. Keyed by the GroupName column of privileged-users.csv.
+# Privilege tiers. Keyed by the canonical (English) group name; a row of
+# privileged-users.csv is mapped to that name by its GroupSid (tables below),
+# or by GroupName when the CSV has no GroupSid column.
 # DomainEquivalent: membership gives control of the domain, directly or by a
 # well-known one-step path. Operator: an indirect elevation path, depending on
 # what else is delegated.
@@ -227,6 +295,44 @@ $PRIVILEGE_TIERS = @{
     # Publishes certificates in the directory; normally holds only CA computers.
     'Cert Publishers'             = 'Operator'
 }
+
+# GroupSid -> canonical group name. Builtin groups have a fixed SID; domain and
+# forest-root groups a fixed RID under the domain SID. DnsAdmins has neither (RID
+# allocated when the DNS Server role is installed): classified by name.
+$GROUP_BY_BUILTIN_SID = @{
+    'S-1-5-32-544' = 'Administrators'
+    'S-1-5-32-548' = 'Account Operators'
+    'S-1-5-32-549' = 'Server Operators'
+    'S-1-5-32-550' = 'Print Operators'
+    'S-1-5-32-551' = 'Backup Operators'
+}
+$GROUP_BY_DOMAIN_RID = @{
+    '512' = 'Domain Admins'
+    '517' = 'Cert Publishers'
+    '518' = 'Schema Admins'
+    '519' = 'Enterprise Admins'
+    '520' = 'Group Policy Creator Owners'
+    '526' = 'Key Admins'
+    '527' = 'Enterprise Key Admins'
+}
+$GROUPS_BY_NAME_ONLY = @('DnsAdmins')
+
+# Output columns, defined once: used for a populated report and for the
+# header-only file written when no account triggers a rule.
+$COLUMNS = @(
+    'Severity'
+    'SamAccountName'
+    'PrivilegeLevel'
+    'PrivilegedGroups'
+    'Reports'
+    'ReportCount'
+    'RulesTriggered'
+    'Justification'
+    'Kerberoast'
+    'PasswordNeverExpires'
+    'Inactive'
+    'AdminCountOrphan'
+)
 
 $PRIVILEGE_RANK = @{ 'DomainEquivalent' = 2; 'Operator' = 1; 'None' = 0 }
 $SEVERITY_RANK  = @{ 'Critical' = 0; 'High' = 1; 'Medium' = 2; 'Low' = 3; 'Info' = 4 }
@@ -289,9 +395,32 @@ $RULE_INPUTS = @{
 
 $invariant = [System.Globalization.CultureInfo]::InvariantCulture
 
+function Resolve-CanonicalGroup {
+    <#
+        Maps a privileged-users.csv row to the canonical group name that keys
+        $PRIVILEGE_TIERS. With a GroupSid: builtin SID table, then domain RID
+        table, then the name-only groups (DnsAdmins). Without one: the name.
+        Returns the canonical name, or $null when the SID is none of the
+        well-known ones (the caller then applies the unknown-group default). A
+        known English name with an unknown SID is NOT trusted: only the
+        name-only groups are classified by name when a GroupSid is present.
+    #>
+    param([AllowEmptyString()][string]$GroupSid, [AllowEmptyString()][string]$GroupName)
+    if ([string]::IsNullOrWhiteSpace($GroupSid)) { return $GroupName }
+    $sid = $GroupSid.Trim()
+    if ($GROUP_BY_BUILTIN_SID.ContainsKey($sid)) { return $GROUP_BY_BUILTIN_SID[$sid] }
+    if ($sid -match '^S-1-5-21-\d+-\d+-\d+-(\d+)$' -and $GROUP_BY_DOMAIN_RID.ContainsKey($Matches[1])) {
+        return $GROUP_BY_DOMAIN_RID[$Matches[1]]
+    }
+    if ($GROUPS_BY_NAME_ONLY -contains $GroupName) { return $GroupName }
+    return $null
+}
+
 function Import-DetectionCsv {
     <#
-        Returns @{ Present = bool; Rows = object[] }. A missing file is Present =
+        Returns @{ Present = bool; Rows = object[]; Columns = string[] }. Columns
+        is the header of the file (empty when the file is missing or empty). A
+        missing file is Present =
         $false (signal Unknown). An empty or header-only file is Present = $true
         with zero rows. A file lacking a required column throws: it is the wrong
         file, and guessing would grade accounts on garbage.
@@ -304,7 +433,7 @@ function Import-DetectionCsv {
 
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         Write-Warning ("{0}: file not found ('{1}'). Signals from this report are Unknown, not False; the rules that depend on it are not evaluated." -f $Label, $Path)
-        return @{ Present = $false; Rows = @() }
+        return @{ Present = $false; Rows = @(); Columns = @() }
     }
 
     try {
@@ -316,7 +445,7 @@ function Import-DetectionCsv {
 
     if ($null -eq $firstLine -or [string]::IsNullOrWhiteSpace([string]$firstLine)) {
         Write-Verbose ("{0}: '{1}' is empty - read as zero rows." -f $Label, $Path)
-        return @{ Present = $true; Rows = @() }
+        return @{ Present = $true; Rows = @(); Columns = @() }
     }
 
     $header = @(([string]$firstLine).TrimStart([char]0xFEFF) -split ',' | ForEach-Object { $_.Trim().Trim('"') })
@@ -337,7 +466,7 @@ function Import-DetectionCsv {
         Write-Warning ("{0}: {1} row(s) without SamAccountName ignored." -f $Label, ($rows.Count - $valid.Count))
     }
     Write-Verbose ("{0}: {1} row(s) read from '{2}'." -f $Label, $valid.Count, $Path)
-    return @{ Present = $true; Rows = $valid }
+    return @{ Present = $true; Rows = $valid; Columns = $header }
 }
 
 function Get-AccountRecord {
@@ -372,6 +501,14 @@ foreach ($k in $inputs.Keys) { $present[$k] = [bool]$inputs[$k].Present }
 # matching is case-insensitive by construction. The first spelling seen is kept.
 $accounts = @{}
 $unknownGroups = New-Object System.Collections.Generic.HashSet[string] ([System.StringComparer]::OrdinalIgnoreCase)
+$emptySidGroups = New-Object System.Collections.Generic.HashSet[string] ([System.StringComparer]::OrdinalIgnoreCase)
+
+# GroupSid is absent from privileged-users.csv written by Get-PrivilegedUsers.ps1
+# v1.4.1 and earlier: fall back on the group name, and say how fragile that is.
+$privHasGroupSid = @($inputs['privileged-users'].Columns) -contains 'GroupSid'
+if ($present['privileged-users'] -and @($inputs['privileged-users'].Rows).Count -gt 0 -and -not $privHasGroupSid) {
+    Write-Warning 'privileged-users: GroupSid column missing: classification by name, unreliable on non-English domains.'
+}
 
 foreach ($label in $inputs.Keys) {
     foreach ($row in $inputs[$label].Rows) {
@@ -386,9 +523,17 @@ foreach ($label in $inputs.Keys) {
             'privileged-users' {
                 $group = ([string]$row.GroupName).Trim()
                 [void]$rec.Groups.Add($group)
-                $tier = $PRIVILEGE_TIERS[$group]
+                $groupSid = ''
+                if ($privHasGroupSid) {
+                    $groupSid = ([string]$row.GroupSid).Trim()
+                    if ($groupSid -eq '') { [void]$emptySidGroups.Add($group) }
+                }
+                $canonical = Resolve-CanonicalGroup -GroupSid $groupSid -GroupName $group
+                $tier = $null
+                if ($null -ne $canonical -and $PRIVILEGE_TIERS.ContainsKey($canonical)) { $tier = $PRIVILEGE_TIERS[$canonical] }
                 if (-not $tier) {
-                    [void]$unknownGroups.Add($group)
+                    $label = if ($groupSid) { '{0} ({1})' -f $group, $groupSid } else { $group }
+                    [void]$unknownGroups.Add($label)
                     $tier = 'Operator'
                 }
                 if ($PRIVILEGE_RANK[$tier] -gt $PRIVILEGE_RANK[$rec.Tier]) { $rec.Tier = $tier }
@@ -412,6 +557,9 @@ foreach ($label in $inputs.Keys) {
     }
 }
 
+foreach ($g in $emptySidGroups) {
+    Write-Warning ("privileged-users: empty GroupSid on group '{0}' - classified by name, unreliable on non-English domains." -f $g)
+}
 foreach ($g in $unknownGroups) {
     Write-Warning ("privileged-users: group '{0}' is not in the privilege table - treated as Operator. Add it to `$PRIVILEGE_TIERS with a justification." -f $g)
 }
@@ -523,21 +671,33 @@ foreach ($s in @('Critical', 'High', 'Medium', 'Low', 'Info')) {
     $counts[$s] = @($sorted | Where-Object { $_.Severity -eq $s }).Count
 }
 
-if ($sorted.Count -gt 0) {
-    try {
+# Always write a file: the header line only when no account triggers a rule, so
+# that "ran, nothing to correlate" cannot be mistaken for "not run" - the same
+# contract as the four detection scripts.
+try {
+    if ($sorted.Count -eq 0) {
+        # Measured on lab.local, 3-Dec-2026, Windows PowerShell 5.1.20348: one
+        # line, header identical to the populated report. Also covered by Pester.
+        $header = ($COLUMNS | ForEach-Object { '"{0}"' -f $_ }) -join ','
+        Set-Content -LiteralPath $OutputPath -Value $header -Encoding UTF8
+    }
+    else {
         # -NoTypeInformation is required on 5.1 and obsolete (warns) on 7.
         $exportParams = @{ LiteralPath = $OutputPath; Encoding = 'UTF8' }
         if ($PSVersionTable.PSVersion.Major -lt 6) { $exportParams.NoTypeInformation = $true }
-        $sorted | Export-Csv @exportParams
+        $sorted | Select-Object $COLUMNS | Export-Csv @exportParams
     }
-    catch {
-        throw "Failed to write CSV to '$OutputPath': $($_.Exception.Message)"
-    }
-    Write-Host ("{0} account(s) listed ({1}). Report written to: {2}" -f $sorted.Count,
-        (($counts.Keys | ForEach-Object { '{0} {1}' -f $counts[$_], $_ }) -join ', '), $OutputPath)
+}
+catch {
+    throw "Failed to write CSV to '$OutputPath': $($_.Exception.Message)"
+}
+
+if ($sorted.Count -eq 0) {
+    Write-Host "0 result(s): no account triggered a rule. Header-only CSV written to: $OutputPath"
 }
 else {
-    Write-Host 'No account triggered a rule.'
+    Write-Host ("{0} account(s) listed ({1}). Report written to: {2}" -f $sorted.Count,
+        (($counts.Keys | ForEach-Object { '{0} {1}' -f $counts[$_], $_ }) -join ', '), $OutputPath)
 }
 Write-Host ("{0} account(s) present in the inputs triggered no rule and are not listed." -f $unlisted)
 if ($notEvaluated.Count -gt 0) {
@@ -555,6 +715,8 @@ if ($SummaryPath) {
     $md.Add('| Report | Status | Rows |')
     $md.Add('|---|---|---:|')
     foreach ($k in $inputs.Keys) {
+        # Present with zero rows is 'read', not missing: a header-only CSV is how
+        # the detection scripts report "ran, found nothing".
         $status = if ($present[$k]) { 'read' } else { 'missing - signals Unknown' }
         $md.Add(('| `{0}` | {1} | {2} |' -f $k, $status, @($inputs[$k].Rows).Count))
     }
@@ -604,7 +766,7 @@ if ($SummaryPath) {
     $md.Add('- The built-in administrator account (RID 500) cannot be recognised: the input CSVs carry no SID and its name varies (Administrator, labadmin on Azure, renamed by policy). The finding "built-in administrator account in use" is not produced; it stays a manual check.')
     $md.Add('- Privilege covers only the 13 groups audited by Get-PrivilegedUsers.ps1. ACL-based rights, Kerberos delegations, GPO rights and AD CS templates are not seen: PrivilegeLevel None means "none of those groups", not "harmless".')
     $md.Add('- AdminCountOrphan only sees accounts present in at least one other report.')
-    $md.Add('- A missing input is graded Unknown, never False: the detection scripts write no CSV when they find nothing.')
+    $md.Add('- A missing input is graded Unknown, never False. An input present with zero rows (the detection scripts write a header-only CSV when they find nothing) is read: its signals are False / None and its rules are evaluated.')
 
     try {
         Set-Content -LiteralPath $SummaryPath -Value $md -Encoding UTF8

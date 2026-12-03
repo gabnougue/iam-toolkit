@@ -5,9 +5,13 @@
 .DESCRIPTION
     Covers, on small synthetic CSVs, the cases the lab sample results do not
     exercise: R3 (discriminating inactivity), R4 (privileged AES-only SPN), R9
-    (adminCount orphan), a missing input CSV, TotalEnabledAccounts omitted, plus
-    case-insensitive account matching. The lab case itself (17 rows) is checked
-    against outputs/sample-results/.
+    (adminCount orphan), a missing input CSV, header-only inputs (zero findings,
+    read as False / None, never Unknown), the inactivity ratio at 0 rows,
+    TotalEnabledAccounts omitted, plus case-insensitive account matching.
+    PrivilegeLevel by GroupSid: the SID -> privilege table, localised group names,
+    the fallback on GroupName (with its warning) for a CSV without the GroupSid
+    column. The lab case itself (17 rows) is checked against
+    outputs/sample-results/.
 
     Run from the repository root:
         Invoke-Pester ./tests/Get-CorrelatedRisks.Tests.ps1 -Output Detailed
@@ -80,9 +84,121 @@ Describe 'Lab sample results (outputs/sample-results/)' {
         $map['svc-modern']      | Should -Be 'Low|R7'
         foreach ($s in 'alopez', 'ccfo', 'pkim', 'rmills', 'svc-monitor') { $map[$s] | Should -Be 'Low|R8' }
         foreach ($s in 'jadams', 'mlefevre', 'labadmin') { $map[$s] | Should -Be 'Info|R10' }
-        # Sample results of 29-Nov-2026: 35 inactive rows, 36 enabled user accounts.
+        # Sample results: 35 inactive rows, 36 enabled user accounts.
         ($r.Warnings -join "`n") | Should -Match 'Inactivity criterion ignored: it covers 97\.2 %'
         ($r.Warnings -join "`n") | Should -Not -Match 'do not describe the same scope'
+        # privileged-users.csv regenerated on 3-Dec-2026 with GroupSid: classification
+        # by SID, same rows and rules as by name (the fallback is tested below).
+        ($r.Warnings -join "`n") | Should -Not -Match 'GroupSid column missing'
+        ($r.Warnings -join "`n") | Should -Not -Match 'not in the privilege table'
+    }
+}
+
+Describe 'PrivilegeLevel by GroupSid' {
+    BeforeAll {
+        $script:PrivSidHeader = '"SamAccountName","MemberSid","DisplayName","GroupName","GroupSid","MembershipType","MembershipPaths","PathCount","ObjectClass","Enabled","AdminCount","DistinguishedName"'
+        function New-PrivSidRow { param($Sam, $Group, $Sid) '"{0}","S-1-5-21-9-9-9-1001","{0}","{1}","{2}","Direct","Direct","1","user","True","1","CN={0},DC=t,DC=local"' -f $Sam, $Group, $Sid }
+        # Fixture with the v1.5 privileged-users.csv header (GroupSid present).
+        function New-SidFixture {
+            param([string]$Name, [string[]]$Priv)
+            $f = New-Fixture -Name $Name
+            Set-Content -LiteralPath $f.PrivilegedCsv -Value (@($PrivSidHeader) + $Priv)
+            return $f
+        }
+    }
+
+    It 'maps <Sid> to <Tier> whatever the group name' -ForEach @(
+        @{ Sid = 'S-1-5-32-544';            Tier = 'DomainEquivalent' }   # Administrators
+        @{ Sid = 'S-1-5-32-548';            Tier = 'Operator' }           # Account Operators
+        @{ Sid = 'S-1-5-32-549';            Tier = 'DomainEquivalent' }   # Server Operators
+        @{ Sid = 'S-1-5-32-550';            Tier = 'DomainEquivalent' }   # Print Operators
+        @{ Sid = 'S-1-5-32-551';            Tier = 'DomainEquivalent' }   # Backup Operators
+        @{ Sid = 'S-1-5-21-11-22-33-512';   Tier = 'DomainEquivalent' }   # Domain Admins
+        @{ Sid = 'S-1-5-21-11-22-33-517';   Tier = 'Operator' }           # Cert Publishers
+        @{ Sid = 'S-1-5-21-11-22-33-518';   Tier = 'DomainEquivalent' }   # Schema Admins
+        @{ Sid = 'S-1-5-21-11-22-33-519';   Tier = 'DomainEquivalent' }   # Enterprise Admins
+        @{ Sid = 'S-1-5-21-11-22-33-520';   Tier = 'Operator' }           # Group Policy Creator Owners
+        @{ Sid = 'S-1-5-21-11-22-33-526';   Tier = 'DomainEquivalent' }   # Key Admins
+        @{ Sid = 'S-1-5-21-11-22-33-527';   Tier = 'DomainEquivalent' }   # Enterprise Key Admins
+    ) {
+        $f = New-SidFixture -Name ('sid' + ($Sid -replace '\W', '')) -Priv (New-PrivSidRow 'acct' 'Groupe localise' $Sid)
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $r.Rows.Count | Should -Be 1
+        $r.Rows[0].PrivilegeLevel | Should -Be $Tier
+        $all = $r.Warnings -join "`n"
+        $all | Should -Not -Match 'GroupSid column missing'
+        $all | Should -Not -Match 'not in the privilege table'
+    }
+
+    It 'grades localised names by SID: Admins du domaine (512) DomainEquivalent, Operateurs de sauvegarde (551) R2, accent kept' {
+        # Real French names: e acute built with [char]0xE9 (this file stays ASCII), and
+        # an apostrophe, which must survive CSV quoting.
+        $bo = 'Op{0}rateurs de sauvegarde' -f [char]0xE9
+        $ea = 'Administrateurs de l{0}entreprise' -f [char]0x27
+        $f = New-SidFixture -Name 'localised' -Priv @(
+            (New-PrivSidRow 'jadams'  'Admins du domaine' 'S-1-5-21-1-2-3-512'),
+            (New-PrivSidRow 'svc-sql' $bo                 'S-1-5-32-551'),
+            (New-PrivSidRow 'labadmin' $ea                'S-1-5-21-1-2-3-519'))
+        Set-Content -LiteralPath $f.PneCsv -Value @($PneHeader, (New-PneRow 'svc-sql' '1'))
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $map = @{}
+        foreach ($row in $r.Rows) { $map[$row.SamAccountName] = $row }
+        $map['jadams'].PrivilegeLevel    | Should -Be 'DomainEquivalent'
+        $map['jadams'].RulesTriggered    | Should -Be 'R10'
+        $map['jadams'].PrivilegedGroups  | Should -BeExactly 'Admins du domaine'
+        $map['svc-sql'].RulesTriggered   | Should -Be 'R2'
+        $map['svc-sql'].Severity         | Should -Be 'Critical'
+        $map['svc-sql'].PrivilegedGroups | Should -BeExactly $bo
+        $map['labadmin'].PrivilegeLevel  | Should -Be 'DomainEquivalent'
+        $map['labadmin'].PrivilegedGroups | Should -BeExactly $ea
+        ($r.Warnings -join "`n") | Should -Not -Match 'not in the privilege table'
+    }
+
+    It 'classifies DnsAdmins by name: it has no fixed RID' {
+        $f = New-SidFixture -Name 'dnsadmins' -Priv (New-PrivSidRow 'dnsop' 'DnsAdmins' 'S-1-5-21-1-2-3-1101')
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $r.Rows[0].PrivilegeLevel | Should -Be 'DomainEquivalent'
+        ($r.Warnings -join "`n") | Should -Not -Match 'not in the privilege table'
+    }
+
+    It 'does not trust an English name carried by an unknown SID: Operator, with a warning' {
+        $f = New-SidFixture -Name 'fakeda' -Priv (New-PrivSidRow 'x' 'Domain Admins' 'S-1-5-21-1-2-3-1500')
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $r.Rows[0].PrivilegeLevel | Should -Be 'Operator'
+        ($r.Warnings -join "`n") | Should -Match "group 'Domain Admins \(S-1-5-21-1-2-3-1500\)' is not in the privilege table"
+    }
+
+    It 'falls back on the name, with a warning, for a row whose GroupSid is empty' {
+        $f = New-SidFixture -Name 'emptysid' -Priv (New-PrivSidRow 'jadams' 'Domain Admins' '')
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $r.Rows[0].PrivilegeLevel | Should -Be 'DomainEquivalent'
+        ($r.Warnings -join "`n") | Should -Match "empty GroupSid on group 'Domain Admins' - classified by name"
+    }
+}
+
+Describe 'PrivilegeLevel without the GroupSid column (CSV of v1.4.1 and earlier)' {
+    It 'classifies by GroupName and warns once' {
+        $f = New-Fixture -Name 'oldcsv' -Priv @((New-PrivRow 'jadams' 'Domain Admins'), (New-PrivRow 'aceo' 'Account Operators'))
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $map = @{}
+        foreach ($row in $r.Rows) { $map[$row.SamAccountName] = $row.PrivilegeLevel }
+        $map['jadams'] | Should -Be 'DomainEquivalent'
+        $map['aceo']   | Should -Be 'Operator'
+        $hits = @($r.Warnings | Where-Object { $_ -match 'GroupSid column missing: classification by name, unreliable on non-English domains' })
+        $hits.Count | Should -Be 1
+    }
+
+    It 'shows why it is unreliable: a localised name falls to the unknown-group default' {
+        $f = New-Fixture -Name 'oldcsv-fr' -Priv (New-PrivRow 'jadams' 'Admins du domaine')
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $r.Rows[0].PrivilegeLevel | Should -Be 'Operator'
+        ($r.Warnings -join "`n") | Should -Match "group 'Admins du domaine' is not in the privilege table"
+    }
+
+    It 'does not warn about GroupSid on a header-only privileged CSV (nothing to classify)' {
+        $f = New-Fixture -Name 'oldcsv-empty' -Kerb (New-KerbRow 'svc-x' 'RC4')
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        ($r.Warnings -join "`n") | Should -Not -Match 'GroupSid column missing'
     }
 }
 
@@ -170,6 +286,123 @@ Describe 'Missing input CSV' {
         $f = New-Fixture -Name 'badcol' -Priv (New-PrivRow 'svc-da' 'Domain Admins')
         Set-Content -LiteralPath $f.KerberoastableCsv -Value @('"SamAccountName","Foo"', '"svc-da","bar"')
         { & $script:Sut @f -TotalEnabledAccounts 100 -WarningAction SilentlyContinue 6>$null } | Should -Throw '*lacks the column(s) EncryptionType*'
+    }
+}
+
+Describe 'Header-only inputs (zero findings) versus missing inputs' {
+    # The detection scripts write a header-only CSV when they find nothing. Such a
+    # file is "read" with 0 rows - signals False / None - while Unknown stays
+    # reserved for an absent file. Get-CorrelatedRisks.ps1 sets StrictMode 2.0
+    # itself, so these runs go through strict mode; what pwsh 7 cannot reproduce is
+    # the 5.1-specific .Count failure on $null / scalars (lab check).
+
+    It 'reads four header-only CSVs: no row, no Unknown, every input "read" with 0 rows' {
+        $f = New-Fixture -Name 'allempty'
+        $md = Join-Path $TestDrive 'allempty.md'
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 36; SummaryPath = $md })
+        $r.Rows.Count | Should -Be 0
+        $all = $r.Warnings -join "`n"
+        $all | Should -Not -Match 'file not found'
+        $all | Should -Not -Match 'Rules not evaluated'
+        $text = Get-Content -LiteralPath $md -Raw
+        foreach ($k in 'privileged-users', 'password-never-expires', 'kerberoastable-accounts', 'inactive-users') {
+            $text | Should -Match ('\| `{0}` \| read \| 0 \|' -f [regex]::Escape($k))
+        }
+        $text | Should -Not -Match 'missing - signals Unknown'
+    }
+
+    It 'grades the signals of header-only inputs False / None, not Unknown' {
+        $f = New-Fixture -Name 'emptysignals' -Priv (New-PrivRow 'da-only' 'Domain Admins')
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 36 })
+        $r.Rows.Count | Should -Be 1
+        $r.Rows[0].PasswordNeverExpires | Should -Be 'False'
+        $r.Rows[0].Inactive             | Should -Be 'False'
+        $r.Rows[0].Kerberoast           | Should -Be 'None'
+        $r.Rows[0].AdminCountOrphan     | Should -Be 'False'
+        $r.Rows[0].RulesTriggered       | Should -Be 'R10'
+    }
+
+    It 'grades a header-only privileged-users CSV as PrivilegeLevel None, not Unknown' {
+        $f = New-Fixture -Name 'emptypriv' -Kerb (New-KerbRow 'svc-x' 'RC4')
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 36 })
+        $r.Rows.Count | Should -Be 1
+        $r.Rows[0].PrivilegeLevel | Should -Be 'None'
+        $r.Rows[0].RulesTriggered | Should -Be 'R6'
+    }
+
+    It 'still grades an absent file Unknown, next to header-only ones' {
+        $f = New-Fixture -Name 'noinac' -NoInac -Priv (New-PrivRow 'da-only' 'Domain Admins')
+        $md = Join-Path $TestDrive 'noinac.md'
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 36; SummaryPath = $md })
+        $r.Rows[0].Inactive             | Should -Be 'Unknown'
+        $r.Rows[0].PasswordNeverExpires | Should -Be 'False'
+        $all = $r.Warnings -join "`n"
+        $all | Should -Match 'inactive-users: file not found'
+        $all | Should -Match 'Rules not evaluated \(missing input\): R3\.'
+        $text = Get-Content -LiteralPath $md -Raw
+        $text | Should -Match '\| `inactive-users` \| missing - signals Unknown \| 0 \|'
+        $text | Should -Match '\| `password-never-expires` \| read \| 0 \|'
+    }
+
+    It 'computes the inactivity ratio at 0.0 % on a header-only inactive CSV and applies the criterion' {
+        $f = New-Fixture -Name 'inac0' -Priv (New-PrivRow 'da-only' 'Domain Admins')
+        $md = Join-Path $TestDrive 'inac0.md'
+        $all = @(& $script:Sut @f -TotalEnabledAccounts 36 -SummaryPath $md -WarningAction SilentlyContinue 6>&1 |
+            Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { [string]$_.MessageData })
+        ($all -join "`n") | Should -Match 'Inactivity criterion applied: it covers 0\.0 % of enabled accounts'
+        $text = Get-Content -LiteralPath $md -Raw
+        $text | Should -Match 'Measured ratio: 0 inactive row\(s\) / 36 enabled account\(s\) = 0\.0 %'
+        $text | Should -Match 'Status: \*\*Applied\*\*'
+    }
+
+    It 'reads a zero-byte file as zero rows as well' {
+        $f = New-Fixture -Name 'zerobyte' -Priv (New-PrivRow 'da-only' 'Domain Admins')
+        Set-Content -LiteralPath $f.PneCsv -Value $null -NoNewline
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 36 })
+        $r.Rows[0].PasswordNeverExpires | Should -Be 'False'
+    }
+}
+
+Describe 'Output CSV - header-only when no account triggers a rule' {
+    BeforeAll {
+        $script:SampleHeader = ([string](Get-Content -LiteralPath ([System.IO.Path]::Combine($PSScriptRoot, '..', 'outputs', 'sample-results', 'correlated-risks.csv')) -TotalCount 1)).TrimStart([char]0xFEFF)
+        function Invoke-SutWithHost {
+            param([hashtable]$Params)
+            $all  = @(& $script:Sut @Params -WarningAction SilentlyContinue 6>&1)
+            $info = @($all | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { [string]$_.MessageData })
+            $rows = @($all | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] })
+            @{ Rows = $rows; Info = $info }
+        }
+    }
+
+    It 'writes the header line only, with the columns of the lab report, and says so' {
+        $f = New-Fixture -Name 'norule'
+        $r = Invoke-SutWithHost ($f + @{ TotalEnabledAccounts = 36 })
+        $r.Rows.Count | Should -Be 0
+        Test-Path -LiteralPath $f.OutputPath | Should -BeTrue
+        $lines = @(Get-Content -LiteralPath $f.OutputPath | Where-Object { $_ -ne '' })
+        $lines.Count | Should -Be 1
+        $lines[0].TrimStart([char]0xFEFF) | Should -BeExactly $SampleHeader
+        @(Import-Csv -LiteralPath $f.OutputPath).Count | Should -Be 0
+        ($r.Info -join "`n") | Should -Match ('0 result\(s\): no account triggered a rule\. Header-only CSV written to: ' + [regex]::Escape($f.OutputPath))
+    }
+
+    It 'also writes it when accounts are present but none triggers a rule' {
+        # A non-privileged account that is only inactive triggers nothing.
+        $f = New-Fixture -Name 'norule-inac' -Inac (New-InacRow 'someone')
+        $r = Invoke-SutWithHost ($f + @{ TotalEnabledAccounts = 36 })
+        $r.Rows.Count | Should -Be 0
+        @(Get-Content -LiteralPath $f.OutputPath | Where-Object { $_ -ne '' }).Count | Should -Be 1
+        ($r.Info -join "`n") | Should -Match '1 account\(s\) present in the inputs triggered no rule'
+    }
+
+    It 'writes the same header on one row, and every emitted property is a column' {
+        $f = New-Fixture -Name 'onerule' -Priv (New-PrivRow 'svc-da' 'Domain Admins') -Pne (New-PneRow 'svc-da' '1')
+        $r = Invoke-SutWithHost ($f + @{ TotalEnabledAccounts = 36 })
+        $r.Rows.Count | Should -Be 1
+        $header = ([string](Get-Content -LiteralPath $f.OutputPath -TotalCount 1)).TrimStart([char]0xFEFF)
+        $header | Should -BeExactly $SampleHeader
+        ('"' + (@($r.Rows[0].PSObject.Properties.Name) -join '","') + '"') | Should -BeExactly $header
     }
 }
 
