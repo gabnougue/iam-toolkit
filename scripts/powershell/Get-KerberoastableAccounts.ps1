@@ -228,6 +228,11 @@
       A run that found nothing can therefore be told apart from a run that never
       happened: Get-CorrelatedRisks.ps1 reads a missing file as Unknown and a
       header-only file as zero findings.
+      Measured on lab.local, 3-Dec-2026, Windows PowerShell 5.1.20348:
+      -SearchBase 'OU=HR,DC=lab,DC=local'
+      -> "0 result(s). Header-only CSV written to: ...", no warning; the file
+      holds one line, with a BOM, and its header is identical (-ceq) to the
+      populated report of the same session.
 
     Requires the ActiveDirectory PowerShell module (RSAT-AD-PowerShell) and read
     access to the directory. No privilege beyond an ordinary domain account is
@@ -417,9 +422,9 @@ $results = @($rawRows |
 # "ran, found nothing" cannot be mistaken for "not run" (see .NOTES).
 try {
     if ($results.Count -eq 0) {
-        # VERIFY-ON-FIRST-RUN: header-only file on 0 results under Windows PowerShell
-        # 5.1 on lab.local - one line, same header and encoding (BOM) as a populated
-        # report. Covered by tests/Detectors.EmptyResult.Tests.ps1 under pwsh 7 only.
+        # Measured on lab.local, 3-Dec-2026, Windows PowerShell 5.1.20348: one line,
+        # BOM, header identical to the populated report. Also covered by
+        # tests/Detectors.EmptyResult.Tests.ps1 (pwsh 7).
         $header = ($COLUMNS | ForEach-Object { '"{0}"' -f $_ }) -join ','
         Set-Content -LiteralPath $OutputPath -Value $header -Encoding UTF8
     }

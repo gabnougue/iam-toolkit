@@ -495,7 +495,9 @@ account is excluded as too young and the script finds 0 accounts. Up to v1.4.1 i
 wrote no file, and `Get-CorrelatedRisks.ps1` reported the inactivity input as Unknown,
 exactly as if the script had not been run (observed 29 November 2026). The four
 historical detectors now write a header-only CSV on zero results, which the
-correlation reads as zero findings (expected, not yet measured on the lab). To check
+correlation reads as zero findings (measured 3 December 2026 under Windows PowerShell
+5.1: one header line with a BOM per detector, the four inputs read with 0 rows, no
+StrictMode error, a header-only correlation CSV). To check
 the zero-result case, do not rely on the too-young filter: it stops returning 0 rows
 once the seeded accounts are 90 days old (around 25 February 2027 for a lab seeded on
 27 November 2026). Use the date-independent combination instead -
@@ -536,7 +538,7 @@ Run this after Step 11, once the English-name baseline has been checked. It
 reproduces a French domain controller by giving four groups their real French
 names — `Admins du domaine`, `Opérateurs de sauvegarde`, `Administrateurs de
 l'entreprise`, `Administrateurs du schéma` — and shows whether `Get-PrivilegedUsers.ps1` still finds them (it
-resolves them by SID) and keeps the accent and the apostrophe intact in its CSV. Full procedure and expected values:
+resolves them by SID) and keeps the accent and the apostrophe intact in its CSV. Full procedure and measured values:
 [lab-scenarios.md, Scenario 17](lab-scenarios.md#scenario-17--localised-domain-controller-group-names-not-in-english).
 
 ```powershell
@@ -549,14 +551,21 @@ resolves them by SID) and keeps the accent and the apostrophe intact in its CSV.
 `Domain Admins` by name: run `-Revert` before re-running them. The script refuses to
 run outside `lab.local` unless `-Force` is passed, refuses a domain that is not the
 forest root, and touches nothing but the four names (no membership, no ACL, nothing
-on AdminSDHolder). Expected values, not yet
-measured.
+on AdminSDHolder).
+
+Measured on 3 December 2026: `Renamed = 4`, then `Unchanged = 4`;
+`Get-PrivilegedUsers.ps1` finds the four renamed groups with no warning (16 rows,
+the same as with English names); `-Revert` gives `Renamed = 4`, then `Unchanged = 4`,
+and the reports return, line for line, to their English-name state.
 
 `Backup Operators` gets its `sAMAccountName` renamed only: its CN is locked by
-`systemFlags` (measured on lab.local, 3-Dec-2026: `0x8C000000`, `Rename-ADObject`
-refused). The script says so (`CN locked by systemFlags: sAMAccountName only`). On a
-real French DC the CN of the builtin groups is localised at promotion; the lab does
-not reproduce that.
+`systemFlags`. The first run, with the earlier version of the script, showed it:
+`systemFlags = 0x8C000000`, `Rename-ADObject` refused with "A system flag has been set
+on the object and does not allow the object to be moved or renamed" - after the
+accented `sAMAccountName` had been accepted, leaving the group half-renamed. `-Revert`
+restored that state. The script now reads `systemFlags` and says so (`CN locked by
+systemFlags: sAMAccountName only`). On a real French DC the CN of the builtin groups
+is localised at promotion; the lab does not reproduce that.
 
 ---
 

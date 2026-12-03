@@ -272,15 +272,34 @@
       A run that found nothing can therefore be told apart from a run that never
       happened: Get-CorrelatedRisks.ps1 reads a missing file as Unknown and a
       header-only file as zero findings.
+      Measured on lab.local, 3-Dec-2026, Windows PowerShell 5.1.20348:
+      -Groups 'Print Operators','Server Operators'
+      -> "0 result(s). Header-only CSV written to: ...", no warning; the file
+      holds one line, with a BOM, and its header is identical (-ceq) to the
+      populated report of the same session.
 
-    Validation status - resolution by SID, GroupSid / MemberSid (December 2026):
-      Written without a DC. Covered by tests/Get-PrivilegedUsers.Tests.ps1 against
-      a test double of the ActiveDirectory module (localised directory, missing
-      Server Operators, missing DnsAdmins). VERIFY-ON-FIRST-RUN on lab.local,
-      lab/lab-scenarios.md scenario 17: 16 rows with English names (non-regression
-      above), then 16 rows on the localised lab with four localised GroupName
-      values (accent and apostrophe intact in the CSV), then -Revert. Never run:
-      the child-domain path.
+    Validation status - resolution by SID, GroupSid / MemberSid:
+      Validated on lab.local, 3-Dec-2026, Windows PowerShell 5.1.20348
+      (lab/lab-scenarios.md, scenario 17):
+        1. English names: the 13 groups resolved by SID, no warning, 16 rows;
+           Compare-Object against the 29-Nov-2026 sample on SamAccountName /
+           GroupName / MembershipType / MembershipPaths / PathCount / AdminCount
+           empty. GroupSid and MemberSid filled on every row; MemberSid of the
+           five labadmin rows ends in -500.
+        2. Four groups renamed to their French names (Backup Operators:
+           sAMAccountName only, its CN is locked by systemFlags): no warning,
+           16 rows; GroupName localised on 9 rows; Compare-Object against step 1
+           through a four-name mapping, paths compared as sets, empty. CSV read
+           as UTF-8: BOM, accent and apostrophe intact in GroupName and
+           MembershipPaths, no mojibake.
+        3. Before the fix (v1.4.1 from main, same localised directory): four
+           "not found" warnings, 7 rows instead of 16 - and the correlation then
+           grades svc-sql and sysadmin-legacy Low with R9 (adminCount orphan), a
+           wrong diagnosis: they are Backup Operators members.
+        4. After -Revert: identical, line for line, to step 1.
+      Also covered by tests/Get-PrivilegedUsers.Tests.ps1 against a test double of
+      the ActiveDirectory module (missing Server Operators, missing DnsAdmins).
+      Never run: the child-domain path, a real DC installed in another language.
 
     Requires the ActiveDirectory PowerShell module (RSAT-AD-PowerShell) and read access to
     the directory.
@@ -567,8 +586,8 @@ try {
         $rootSid = $domainSid
     }
     else {
-        # VERIFY-ON-FIRST-RUN: child-domain path - never run, the lab is a
-        # single-domain forest.
+        # NOT VALIDATED: child-domain path - never run, the lab is a single-domain
+        # forest (limit stated in .NOTES, Group resolution).
         $rootServer = [string]$forest.RootDomain
         $rootSid    = Get-SidString (Get-ADDomain -Identity $rootServer -Server $rootServer -ErrorAction Stop).DomainSID
     }
@@ -620,9 +639,9 @@ $results = foreach ($groupName in $Groups) {
             continue
         }
         if ($spec.Scope -eq 'ForestRoot' -and $rootServer) { $lookupParams.Server = $rootServer }
-        # VERIFY-ON-FIRST-RUN: Get-ADGroup -Identity <SID string> on lab.local, for
-        # the builtin SIDs (S-1-5-32-5xx) and the domain RIDs - expected to resolve
-        # the same 16 rows as the name lookup of 29-Nov-2026.
+        # Get-ADGroup -Identity <SID string>: measured on lab.local, 3-Dec-2026 -
+        # the 13 groups resolved (builtin S-1-5-32-5xx, domain and forest-root
+        # RIDs), the same 16 rows as the name lookup of 29-Nov-2026.
         try {
             $group = Get-ADGroup -Identity $sid @lookupParams
         }
@@ -689,9 +708,9 @@ $results = @($results | Sort-Object GroupName, MembershipType, SamAccountName)
 # "ran, found nothing" cannot be mistaken for "not run" (see .NOTES).
 try {
     if ($results.Count -eq 0) {
-        # VERIFY-ON-FIRST-RUN: header-only file on 0 results under Windows PowerShell
-        # 5.1 on lab.local - one line, same header and encoding (BOM) as a populated
-        # report. Covered by tests/Detectors.EmptyResult.Tests.ps1 under pwsh 7 only.
+        # Measured on lab.local, 3-Dec-2026, Windows PowerShell 5.1.20348: one line,
+        # BOM, header identical to the populated report. Also covered by
+        # tests/Detectors.EmptyResult.Tests.ps1 (pwsh 7).
         $header = ($COLUMNS | ForEach-Object { '"{0}"' -f $_ }) -join ','
         Set-Content -LiteralPath $OutputPath -Value $header -Encoding UTF8
     }

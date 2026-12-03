@@ -105,14 +105,17 @@
       refused on Backup Operators (systemFlags, see above); the accented
       sAMAccountName was accepted; -Revert restored the half-renamed state, then
       Unchanged = 3.
-      VERIFY-ON-FIRST-RUN (four-group version): first run Renamed = 4, with the
-      "CN locked by systemFlags" line for S-1-5-32-551 only; second run
-      Renamed = 0 / Unchanged = 4; -Revert Renamed = 4; -Revert again
-      Unchanged = 4. Also to measure: that systemFlags is read back through
-      Get-ADGroup -Properties systemFlags, that Schema Admins (CN=Users) accepts
-      the CN rename with an accented letter, that the apostrophe is accepted in
-      the Enterprise Admins sAMAccountName and CN, and that all names read back
-      intact.
+      Measured on lab.local, 3-Dec-2026 (four-group version, Windows PowerShell
+      5.1.20348): first run Renamed = 4, one "CN locked by systemFlags
+      (0x8C000000)" line, for S-1-5-32-551 only (Scope SamAccountNameOnly, the
+      three others Full); second run Renamed = 0 / Unchanged = 4; -Revert
+      Renamed = 4; -Revert again Unchanged = 4. systemFlags read back through
+      Get-ADGroup -Properties systemFlags: -1946157056 (0x8C000000) on Backup
+      Operators, no value on Schema Admins. Schema Admins accepted the CN rename
+      with an accented letter, Enterprise Admins the apostrophe in its
+      sAMAccountName and CN; the six -ceq checks on the names read back were
+      True, and the accented DN came back unescaped
+      (CN=Administrateurs du schema with the e acute, CN=Users,DC=lab,DC=local).
 #>
 
 [CmdletBinding(SupportsShouldProcess)]
@@ -200,7 +203,8 @@ foreach ($t in $targets) {
     $currentSam = [string]$group.SamAccountName
     $currentCn  = [string]$group.Name
 
-    # VERIFY-ON-FIRST-RUN: systemFlags read back through -Properties systemFlags.
+    # systemFlags read back through -Properties systemFlags (measured on lab.local,
+    # 3-Dec-2026: -1946157056 on Backup Operators, no value on Schema Admins).
     # Absent attribute = no flag.
     $systemFlags = 0
     if ($group.PSObject.Properties['systemFlags'] -and $null -ne $group.systemFlags) {

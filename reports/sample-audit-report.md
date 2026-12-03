@@ -454,6 +454,18 @@ Ensuite, d'autres contrôleurs : le traitement de `svc-default` dépend de la
 configuration et du niveau de correctifs de chaque contrôleur, et un seul a été
 observé. Le classement prudent des deux comptes est donc conservé.
 
+**La langue de l'annuaire n'est validée qu'en simulation.** Les groupes privilégiés
+sont identifiés par leur SID et non par leur nom, pour que l'audit ne dépende pas de
+la langue d'installation du contrôleur. Cette résolution a été validée sur le
+contrôleur du laboratoire, installé en anglais, après avoir renommé quatre groupes
+sous leurs noms français : Admins du domaine, Opérateurs de sauvegarde,
+Administrateurs de l'entreprise et Administrateurs du schéma. On retrouve les mêmes
+seize appartenances et le même croisement qu'avec les noms anglais. Il s'agit
+toutefois d'une simulation, pas d'un contrôleur installé en français : les autres
+groupes gardent leur nom anglais. Par ailleurs, le groupe DnsAdmins n'a pas de SID
+fixe et reste recherché par son nom ; ce nom n'a pas été vérifié sur un contrôleur
+localisé.
+
 **Le domaine ne comporte qu'un contrôleur.** Aucun écart de réplication n'est donc
 observable, et le mode `-AccurateMode` de `Get-InactiveUsers.ps1` n'apporte rien
 sur ce périmètre.

@@ -14,7 +14,8 @@
     outside the forest root.
 
     Not covered here: the real Get-ADGroup -Properties systemFlags and the real
-    rename of an accented / apostrophe CN - VERIFY-ON-FIRST-RUN in the script.
+    rename of an accented / apostrophe CN - measured on lab.local on 3-Dec-2026
+    (see the script's .NOTES).
 
     Run from the repository root:
         Invoke-Pester ./tests/Set-LabLocalizedGroupNames.Tests.ps1 -Output Detailed

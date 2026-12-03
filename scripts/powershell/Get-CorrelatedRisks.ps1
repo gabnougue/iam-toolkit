@@ -209,20 +209,27 @@
       severities, inactivity criterion at 97.2 % (35 / 36) and ignored, 19 accounts
       with no rule not listed (the three ACL fixture accounts among them: this
       script does not read the ACL report).
-      Classification by GroupSid (December 2026): written without a DC, covered by
-      the Pester tests on synthetic CSVs (every SID of the table, localised names,
-      DnsAdmins by name, unknown SID, missing column). VERIFY-ON-FIRST-RUN on a
-      privileged-users.csv produced by the lab (scenario 17, localised and not):
-      expected the same 17 rows as the sample, without the GroupSid warning.
+      Classification by GroupSid: validated on lab.local, 3-Dec-2026, Windows
+      PowerShell 5.1.20348. On the English-name run, 17 rows (4 Critical, 0 High,
+      4 Medium, 6 Low, 3 Info), 19 accounts with no rule, the CSV identical line
+      for line to the 29-Nov-2026 sample (classification by GroupSid gives the
+      same result as by name on an English domain). On the localised run
+      (scenario 17, four groups renamed), the same 17 rows, severities and rules,
+      no GroupSid warning, PrivilegedGroups carrying the French names intact.
+      On the CSV of the pre-fix Get-PrivilegedUsers (no GroupSid column): the
+      "GroupSid column missing" warning, 2 Critical / 0 High / 4 Medium / 8 Low /
+      3 Info. Also covered by the Pester tests on synthetic CSVs (every SID of the
+      table, DnsAdmins by name, unknown SID, missing column).
       Not exercised by the lab, covered only by tests/Get-CorrelatedRisks.Tests.ps1
       on synthetic CSVs (Pester 5 or later, run under pwsh 7): R3 (discriminating
       inactivity), R4, R9 (adminCount orphan), a missing input CSV,
       -TotalEnabledAccounts omitted, and header-only inputs (zero findings: status
       read, signals False / None, inactivity ratio 0.0 %).
-      VERIFY-ON-FIRST-RUN: header-only inputs under Windows PowerShell 5.1 on
-      lab.local - the Pester run is pwsh 7, which tolerates .Count on $null or on
-      a scalar where 5.1 + StrictMode throws (see Get-DangerousAdPermissions,
-      29-Nov-2026). Run it on the header-only CSVs of the lab session.
+      Header-only inputs under Windows PowerShell 5.1: validated on lab.local,
+      3-Dec-2026, on the four header-only CSVs of the session - no StrictMode
+      error, the four inputs read with 0 rows, inactivity ratio 0.0 % and
+      criterion Applied, "0 result(s): no account triggered a rule", header-only
+      output CSV (one line, header identical to the populated report).
 #>
 
 [CmdletBinding()]
@@ -669,8 +676,8 @@ foreach ($s in @('Critical', 'High', 'Medium', 'Low', 'Info')) {
 # contract as the four detection scripts.
 try {
     if ($sorted.Count -eq 0) {
-        # VERIFY-ON-FIRST-RUN: header-only file under Windows PowerShell 5.1 on
-        # lab.local (one line, BOM) - covered by the Pester tests under pwsh 7 only.
+        # Measured on lab.local, 3-Dec-2026, Windows PowerShell 5.1.20348: one
+        # line, header identical to the populated report. Also covered by Pester.
         $header = ($COLUMNS | ForEach-Object { '"{0}"' -f $_ }) -join ','
         Set-Content -LiteralPath $OutputPath -Value $header -Encoding UTF8
     }

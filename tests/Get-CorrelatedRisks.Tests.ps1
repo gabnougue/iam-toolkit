@@ -84,11 +84,13 @@ Describe 'Lab sample results (outputs/sample-results/)' {
         $map['svc-modern']      | Should -Be 'Low|R7'
         foreach ($s in 'alopez', 'ccfo', 'pkim', 'rmills', 'svc-monitor') { $map[$s] | Should -Be 'Low|R8' }
         foreach ($s in 'jadams', 'mlefevre', 'labadmin') { $map[$s] | Should -Be 'Info|R10' }
-        # Sample results of 29-Nov-2026: 35 inactive rows, 36 enabled user accounts.
+        # Sample results: 35 inactive rows, 36 enabled user accounts.
         ($r.Warnings -join "`n") | Should -Match 'Inactivity criterion ignored: it covers 97\.2 %'
         ($r.Warnings -join "`n") | Should -Not -Match 'do not describe the same scope'
-        # The sample results predate the GroupSid column: classification by name.
-        ($r.Warnings -join "`n") | Should -Match 'GroupSid column missing: classification by name, unreliable on non-English domains'
+        # privileged-users.csv regenerated on 3-Dec-2026 with GroupSid: classification
+        # by SID, same rows and rules as by name (the fallback is tested below).
+        ($r.Warnings -join "`n") | Should -Not -Match 'GroupSid column missing'
+        ($r.Warnings -join "`n") | Should -Not -Match 'not in the privilege table'
     }
 }
 

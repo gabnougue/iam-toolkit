@@ -12,7 +12,8 @@ misconfigurations and the threat model behind each one.
 Generated on 2026-11-29 against a single-DC Windows Server 2022 forest, domain
 functional level 2016 (the lab rebuilt on Azure for Students from
 [`lab/lab-setup.md`](../../lab/lab-setup.md)), after the seed's ACL extension and
-a forced SDProp run.
+a forced SDProp run. `privileged-users.csv` was regenerated on 2026-12-03 (see
+below); the five other files date from 2026-11-29.
 
 | File | Script | Rows |
 |---|---|---|
@@ -63,9 +64,14 @@ reaches the group (`Direct`, or `via` the intermediate groups) and `PathCount`
 counts them. A `PathCount` above 1 means removing one membership does not remove the
 privilege: `svc-sql` holds `Backup Operators` both directly and via
 `GG-Backup-Operators-Team`, and `labadmin` holds `Administrators` by three paths.
-This sample predates the `GroupSid` and `MemberSid` columns that
-`Get-PrivilegedUsers.ps1` now writes; `Get-CorrelatedRisks.ps1` therefore classifies
-it by group name and says so in a warning. It will be regenerated at the next lab run.
+The file was regenerated on 2026-12-03 with the version that resolves the audited
+groups by SID: same 16 rows as on 2026-11-29 (identical on every earlier column), plus
+two columns - `MemberSid` after `SamAccountName` and `GroupSid` after `GroupName`.
+`GroupSid` is what `Get-CorrelatedRisks.ps1` classifies by, so the classification
+holds on a non-English domain; `MemberSid` identifies `labadmin` as the built-in
+RID 500 account (`...-500`) whatever its name. `correlated-risks.csv` computed from
+the regenerated file is identical, line for line, to the 2026-11-29 one: on an
+English domain, classifying by SID gives the same result as classifying by name.
 
 `dangerous-ad-permissions.csv` lists dangerous rights granted by the DACL or the
 owner of the domain root, AdminSDHolder and the 13 audited groups: 13 Critical, 1

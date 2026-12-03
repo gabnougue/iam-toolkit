@@ -12,8 +12,8 @@
     The scripts run end to end against tests/helpers/ActiveDirectory, a test double
     of the ActiveDirectory module (in-memory directory, no domain controller). What
     this does NOT cover: Windows PowerShell 5.1 itself (encoding, BOM, .Count on
-    scalars) and the real cmdlets' output - both stay VERIFY-ON-FIRST-RUN for the
-    lab session.
+    scalars) and the real cmdlets' output - both measured on lab.local on
+    3-Dec-2026 (one zero-result run per detector, see each script's .NOTES).
 
     Column reference: the header of each sample result in outputs/sample-results/,
     produced on lab.local. A drift guard compares the properties of the objects a

@@ -13,8 +13,9 @@
     position, the explicit warnings for a missing fixed-SID group and for a missing
     DnsAdmins.
 
-    Not covered here: the real Get-ADGroup -Identity <SID string> and the child-domain
-    path - VERIFY-ON-FIRST-RUN for the lab session (lab/lab-scenarios.md, scenario 17).
+    Not covered here: the real Get-ADGroup -Identity <SID string> - measured on
+    lab.local on 3-Dec-2026 (lab/lab-scenarios.md, scenario 17) - and the
+    child-domain path, never run.
 
     Run from the repository root:
         Invoke-Pester ./tests/Get-PrivilegedUsers.Tests.ps1 -Output Detailed
