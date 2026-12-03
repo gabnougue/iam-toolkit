@@ -128,10 +128,15 @@ Describe 'PrivilegeLevel by GroupSid' {
         $all | Should -Not -Match 'not in the privilege table'
     }
 
-    It 'grades localised names by SID: Admins du domaine (512) DomainEquivalent, Operateurs de sauvegarde (551) R2' {
+    It 'grades localised names by SID: Admins du domaine (512) DomainEquivalent, Operateurs de sauvegarde (551) R2, accent kept' {
+        # Real French names: e acute built with [char]0xE9 (this file stays ASCII), and
+        # an apostrophe, which must survive CSV quoting.
+        $bo = 'Op{0}rateurs de sauvegarde' -f [char]0xE9
+        $ea = 'Administrateurs de l{0}entreprise' -f [char]0x27
         $f = New-SidFixture -Name 'localised' -Priv @(
-            (New-PrivSidRow 'jadams'  'Admins du domaine'        'S-1-5-21-1-2-3-512'),
-            (New-PrivSidRow 'svc-sql' 'Operateurs de sauvegarde' 'S-1-5-32-551'))
+            (New-PrivSidRow 'jadams'  'Admins du domaine' 'S-1-5-21-1-2-3-512'),
+            (New-PrivSidRow 'svc-sql' $bo                 'S-1-5-32-551'),
+            (New-PrivSidRow 'labadmin' $ea                'S-1-5-21-1-2-3-519'))
         Set-Content -LiteralPath $f.PneCsv -Value @($PneHeader, (New-PneRow 'svc-sql' '1'))
         $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
         $map = @{}
@@ -141,6 +146,10 @@ Describe 'PrivilegeLevel by GroupSid' {
         $map['jadams'].PrivilegedGroups  | Should -BeExactly 'Admins du domaine'
         $map['svc-sql'].RulesTriggered   | Should -Be 'R2'
         $map['svc-sql'].Severity         | Should -Be 'Critical'
+        $map['svc-sql'].PrivilegedGroups | Should -BeExactly $bo
+        $map['labadmin'].PrivilegeLevel  | Should -Be 'DomainEquivalent'
+        $map['labadmin'].PrivilegedGroups | Should -BeExactly $ea
+        ($r.Warnings -join "`n") | Should -Not -Match 'not in the privilege table'
     }
 
     It 'classifies DnsAdmins by name: it has no fixed RID' {

@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
-    Simulates a localised (French) domain controller on the lab by renaming two
-    privileged groups, or restores their English names with -Revert.
+    Simulates a localised (French) domain controller on the lab by renaming three
+    privileged groups to their French names, or restores the English names with
+    -Revert.
 
 .DESCRIPTION
     Lab-only helper for lab/lab-scenarios.md, scenario 17 ("Localised DC"). On a
@@ -9,14 +10,22 @@
     by their English name silently loses them. This script reproduces that on
     lab.local by renaming:
 
-      Domain Admins     (<domain SID>-512)  ->  Admins du domaine
-      Backup Operators  (S-1-5-32-551)      ->  Operateurs de sauvegarde
+      Domain Admins      (<domain SID>-512)  ->  Admins du domaine
+      Backup Operators   (S-1-5-32-551)      ->  Operateurs de sauvegarde, with an
+                                                 e acute on the first e (U+00E9)
+      Enterprise Admins  (<domain SID>-519)  ->  Administrateurs de l'entreprise
 
     Both the sAMAccountName and the CN (the object's RDN, hence its Name and its
-    DistinguishedName) are changed. The names are ASCII on purpose: the real
-    French name is "Operateurs" with an accent, which this repository keeps out
-    of .ps1 files (Windows PowerShell 5.1 reads BOM-less scripts as ANSI). The
-    accent does not matter to the scenario - any non-English name proves it.
+    DistinguishedName) are changed. The French names are the real ones, accent and
+    apostrophe included, so the scenario also exercises the encoding of every
+    output (CSV, Markdown summary, console) and an apostrophe in a group name. The
+    accented letter is built with [char]0xE9: this file stays pure ASCII, because
+    Windows PowerShell 5.1 reads BOM-less scripts as ANSI. The apostrophe is the
+    ASCII one (U+0027).
+
+    Enterprise Admins lives in the forest root domain. lab.local is a single-domain
+    forest, so its SID is <domain SID>-519; the script refuses to run in a domain
+    that is not the forest root.
 
     The groups are found by SID, never by name, so the script works in both
     directions and is idempotent: a group that already carries the target name is
@@ -26,7 +35,7 @@
     AdminSDHolder. SDProp does not care about a group's name.
 
 .PARAMETER Revert
-    Restore the English names (Domain Admins, Backup Operators).
+    Restore the English names (Domain Admins, Backup Operators, Enterprise Admins).
 
 .PARAMETER Server
     Specific domain controller to write to. If omitted, the nearest DC is used.
@@ -36,7 +45,7 @@
 
 .EXAMPLE
     .\lab\Set-LabLocalizedGroupNames.ps1
-    Renames the two groups to their French names.
+    Renames the three groups to their French names.
 
 .EXAMPLE
     .\lab\Set-LabLocalizedGroupNames.ps1 -Revert
@@ -55,14 +64,19 @@
     "Domain Admins" and "Backup Operators" by name and fails on the renamed groups.
     Same for the lab-setup.md checks that filter on "Domain Admins".
 
-    Requires the ActiveDirectory module and the right to rename the two groups
-    (Domain Admins on the lab).
+    Requires the ActiveDirectory module and the right to rename the three groups
+    (Domain Admins / Enterprise Admins on the lab).
+
+    The names are those of a French Windows Server as documented; whether a real
+    French DC spells the apostrophe as U+0027 or U+2019 has not been checked. The
+    scenario only needs a non-English name with an accent and an apostrophe.
 
     Validation status: written without a DC, December 2026.
-    VERIFY-ON-FIRST-RUN: first run on lab.local - Renamed = 2; second run
-    Renamed = 0 / Unchanged = 2; -Revert Renamed = 2; -Revert again Unchanged = 2.
+    VERIFY-ON-FIRST-RUN: first run on lab.local - Renamed = 3; second run
+    Renamed = 0 / Unchanged = 3; -Revert Renamed = 3; -Revert again Unchanged = 3.
     Also to measure: that Rename-ADObject is accepted on the builtin Backup
-    Operators group (CN=Builtin).
+    Operators group (CN=Builtin), that a sAMAccountName with an accented letter and
+    an apostrophe is accepted, and that the names read back intact.
 #>
 
 [CmdletBinding(SupportsShouldProcess)]
@@ -101,10 +115,28 @@ if ($domainName -ne 'lab.local' -and -not $Force) {
 
 $domainSid = [string]$domain.DomainSID.Value
 
+# Enterprise Admins is a forest-root group: its SID is <root domain SID>-519.
+# Only the single-domain case (domain = forest root) is supported.
+try {
+    $forest = Get-ADForest @adParams
+}
+catch {
+    throw "Failed to read the forest: $($_.Exception.Message)"
+}
+if (-not [string]::Equals([string]$forest.RootDomain, $domainName, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "Domain '$domainName' is not the forest root ('$($forest.RootDomain)'): Enterprise Admins cannot be renamed from here. This lab helper supports a single-domain forest only."
+}
+
+# French names built from ASCII source: [char]0xE9 is e acute, [char]0x27 the
+# ASCII apostrophe (written as a char code to keep it out of quoting).
+$E_ACUTE    = [char]0xE9
+$APOSTROPHE = [char]0x27
+
 # English name / lab name, keyed by SID.
 $targets = @(
-    @{ Sid = "$domainSid-512"; English = 'Domain Admins';    Localised = 'Admins du domaine' }
-    @{ Sid = 'S-1-5-32-551';   English = 'Backup Operators'; Localised = 'Operateurs de sauvegarde' }
+    @{ Sid = "$domainSid-512"; English = 'Domain Admins';     Localised = 'Admins du domaine' }
+    @{ Sid = 'S-1-5-32-551';   English = 'Backup Operators';  Localised = ('Op{0}rateurs de sauvegarde' -f $E_ACUTE) }
+    @{ Sid = "$domainSid-519"; English = 'Enterprise Admins'; Localised = ('Administrateurs de l{0}entreprise' -f $APOSTROPHE) }
 )
 
 $mode = if ($Revert) { 'Revert' } else { 'Localise' }

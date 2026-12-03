@@ -533,21 +533,23 @@ is wired correctly.
 ## Step 12 — (Optional) Simulate a localised DC
 
 Run this after Step 11, once the English-name baseline has been checked. It
-reproduces a French domain controller by renaming `Domain Admins` and `Backup
-Operators`, and shows whether `Get-PrivilegedUsers.ps1` still finds them (it resolves
-them by SID). Full procedure and expected values:
+reproduces a French domain controller by giving three groups their real French
+names — `Admins du domaine`, `Opérateurs de sauvegarde`, `Administrateurs de
+l'entreprise` — and shows whether `Get-PrivilegedUsers.ps1` still finds them (it
+resolves them by SID) and keeps the accent and the apostrophe intact in its CSV. Full procedure and expected values:
 [lab-scenarios.md, Scenario 17](lab-scenarios.md#scenario-17--localised-domain-controller-group-names-not-in-english).
 
 ```powershell
-.\lab\Set-LabLocalizedGroupNames.ps1          # Renamed = 2
+.\lab\Set-LabLocalizedGroupNames.ps1          # Renamed = 3
 .\scripts\powershell\Get-PrivilegedUsers.ps1 -OutputPath .\outputs\privileged-localised.csv
-.\lab\Set-LabLocalizedGroupNames.ps1 -Revert  # Renamed = 2 - restores the English names
+.\lab\Set-LabLocalizedGroupNames.ps1 -Revert  # Renamed = 3 - restores the English names
 ```
 
 **Revert before anything else.** The seed (Step 9) and the checks of Step 10 refer to
 `Domain Admins` by name: run `-Revert` before re-running them. The script refuses to
-run outside `lab.local` unless `-Force` is passed, and touches nothing but the two
-names (no membership, no ACL, nothing on AdminSDHolder). Expected values, not yet
+run outside `lab.local` unless `-Force` is passed, refuses a domain that is not the
+forest root, and touches nothing but the three names (no membership, no ACL, nothing
+on AdminSDHolder). Expected values, not yet
 measured.
 
 ---

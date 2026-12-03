@@ -108,8 +108,9 @@ a state whose expected output is known in advance.
   Scenario 16 covers the directory ACLs (DCSync rights, AdminSDHolder), Scenario 17
   a localised DC (group names not in English)
 - [`lab/Set-LabLocalizedGroupNames.ps1`](lab/Set-LabLocalizedGroupNames.ps1) —
-  renames `Domain Admins` and `Backup Operators` to their French names (and back
-  with `-Revert`) to exercise Scenario 17
+  gives `Domain Admins`, `Backup Operators` and `Enterprise Admins` their French
+  names, accent and apostrophe included (and back with `-Revert`), to exercise
+  Scenario 17
 
 ## Repository layout
 

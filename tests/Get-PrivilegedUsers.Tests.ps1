@@ -5,8 +5,10 @@
 .DESCRIPTION
     The script runs end to end against tests/helpers/ActiveDirectory, a test double
     of the ActiveDirectory module (in-memory directory, no domain controller), set up
-    as a localised DC: Domain Admins is "Admins du domaine", Backup Operators is
-    "Operateurs de sauvegarde". Covered: resolution of the default groups by SID,
+    as a localised DC with the real French names: "Admins du domaine", "Operateurs
+    de sauvegarde" with an e acute (built with [char]0xE9 - this file stays ASCII)
+    and "Administrateurs de l'entreprise". Covered: resolution of the default groups
+    by SID, the accent and the apostrophe kept intact through the CSV (UTF-8),
     GroupName read from the directory, the GroupSid / MemberSid columns and their
     position, the explicit warnings for a missing fixed-SID group and for a missing
     DnsAdmins.
@@ -20,6 +22,8 @@
 #>
 
 BeforeAll {
+    $script:BoName = 'Op{0}rateurs de sauvegarde' -f [char]0xE9
+    $script:EaName = 'Administrateurs de l{0}entreprise' -f [char]0x27
     $script:Helpers = [System.IO.Path]::Combine($PSScriptRoot, 'helpers')
     $script:OldPath = $env:PSModulePath
     $env:PSModulePath = $Helpers + [System.IO.Path]::PathSeparator + $env:PSModulePath
@@ -52,11 +56,12 @@ BeforeAll {
         $admin    = New-User 'labadmin' 'S-1-5-21-1-2-3-500'
         $svcSql   = New-User 'svc-sql'  'S-1-5-21-1-2-3-1120'
         $da       = New-Group 'Admins du domaine'        'S-1-5-21-1-2-3-512' -Member @($jadams.DistinguishedName, $admin.DistinguishedName)
-        $bo       = New-Group 'Operateurs de sauvegarde' 'S-1-5-32-551' 'CN=Builtin,DC=t,DC=local' -Member @($svcSql.DistinguishedName)
-        $adm      = New-Group 'Administrateurs'          'S-1-5-32-544' 'CN=Builtin,DC=t,DC=local' -Member @($da.DistinguishedName)
+        $bo       = New-Group $script:BoName             'S-1-5-32-551' 'CN=Builtin,DC=t,DC=local' -Member @($svcSql.DistinguishedName)
+        $ea       = New-Group $script:EaName             'S-1-5-21-1-2-3-519' -Member @($admin.DistinguishedName)
+        # As on a real DC: Domain Admins and Enterprise Admins nested in Administrators.
+        $adm      = New-Group 'Administrateurs'          'S-1-5-32-544' 'CN=Builtin,DC=t,DC=local' -Member @($da.DistinguishedName, $ea.DistinguishedName)
         $objects  = @(
-            $jadams, $admin, $svcSql, $da, $bo, $adm
-            New-Group 'Administrateurs de l''entreprise' 'S-1-5-21-1-2-3-519' -Member @($admin.DistinguishedName)
+            $jadams, $admin, $svcSql, $da, $bo, $ea, $adm
             New-Group 'Administrateurs du schema'        'S-1-5-21-1-2-3-518'
             New-Group 'Administrateurs cles Enterprise'  'S-1-5-21-1-2-3-527'
             New-Group 'Editeurs de certificats'          'S-1-5-21-1-2-3-517'
@@ -93,7 +98,7 @@ Describe 'Default groups resolved by SID on a localised DC' {
         $da[0].GroupName | Should -BeExactly 'Admins du domaine'
         $bo = @($r.Rows | Where-Object GroupSid -eq 'S-1-5-32-551')
         $bo.Count | Should -Be 1
-        $bo[0].GroupName      | Should -BeExactly 'Operateurs de sauvegarde'
+        $bo[0].GroupName      | Should -BeExactly $BoName
         $bo[0].SamAccountName | Should -Be 'svc-sql'
     }
 
@@ -150,6 +155,26 @@ Describe 'Default groups resolved by SID on a localised DC' {
         $r = Invoke-Sut @{ Groups = @('Admins du domaine') }
         $r.Rows.Count | Should -Be 2
         $r.Rows[0].GroupSid | Should -Be 'S-1-5-21-1-2-3-512'
+    }
+}
+
+Describe 'Accented and apostrophe group names' {
+    BeforeEach { Reset-AdStub; Set-LocalisedDirectory }
+
+    It 'writes them intact to the CSV, in GroupName and in MembershipPaths (UTF-8)' {
+        $r = Invoke-Sut
+        $text = [System.IO.File]::ReadAllText($r.Csv, [System.Text.Encoding]::UTF8)
+        $text | Should -Match ([regex]::Escape('"' + $BoName + '"'))
+        $text | Should -Match ([regex]::Escape('"' + $EaName + '"'))
+        # Mojibake of e acute read as Windows-1252: 0xC3 0xA9.
+        $text | Should -Not -Match ([regex]::Escape(([string][char]0xC3) + [char]0xA9))
+        $rows = @(Import-Csv -LiteralPath $r.Csv -Encoding UTF8)
+        @($rows | Where-Object GroupName -ceq $BoName).Count | Should -Be 1
+        @($rows | Where-Object GroupName -ceq $EaName).Count | Should -Be 1
+        # labadmin reaches Administrators through Enterprise Admins.
+        $adm = @($rows | Where-Object { $_.SamAccountName -eq 'labadmin' -and $_.GroupSid -eq 'S-1-5-32-544' })
+        $adm.Count | Should -Be 1
+        $adm[0].MembershipPaths | Should -BeExactly ('via ' + $EaName + '; via Admins du domaine')
     }
 }
 
