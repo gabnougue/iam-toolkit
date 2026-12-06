@@ -75,6 +75,79 @@ donc privilège de sauvegarde sur les contrôleurs de domaine, donc lecture de
 `NTDS.dit`, donc extraction du condensat `krbtgt`, donc forge de tickets Kerberos
 arbitraires.
 
+## État RC4 des contrôleurs de domaine
+
+L'exposition au Kerberoasting d'un compte de service qui ne renseigne pas
+`msDS-SupportedEncryptionTypes` ne dépend pas du compte mais des contrôleurs de
+domaine. Depuis les mises à jour liées à CVE-2026-20833 (KB5073381), un contrôleur à
+jour n'accorde plus que AES-SHA1 à ces comptes : retour arrière possible à partir
+d'avril 2026, impossible depuis juillet 2026. Un contrôleur non à jour, ou dont la
+valeur `DefaultDomainSupportedEncTypes` a été fixée à la main avec RC4, continue de
+délivrer des tickets RC4. C'est le contrôleur qui délivre le ticket qui applique sa
+configuration, et l'attaquant choisit le contrôleur qu'il interroge : **un seul
+contrôleur exposé suffit**. Cette dernière règle découle du fonctionnement du KDC ;
+Microsoft ne l'écrit pas en une phrase.
+
+`Get-KerberoastableAccounts.ps1` ne lit que l'annuaire, sans privilège. Il lit le
+système d'exploitation de chaque contrôleur, RODC compris, et en déduit seulement
+une exposition certaine : système absent de la liste « Applies To » du KB, ou
+contrôleur non Windows. Il ne peut pas établir qu'un contrôleur est protégé. Cet
+état s'établit avec le client, avec des droits d'administration sur chaque
+contrôleur, puis se déclare au script par `-DcRc4Posture` :
+
+- `Protected` : chaque contrôleur est vérifié selon les deux contrôles ci-dessous ;
+- `Exposed` : au moins un contrôleur est exposé ;
+- `Unknown` (par défaut) : la vérification n'a pas été faite, ou un contrôleur n'a
+  pas pu être vérifié. L'état inconnu est traité comme exposé.
+
+Le script n'assouplit jamais la déclaration : un système hors support relevé dans
+l'annuaire fait passer `Unknown` ou `Protected` à `Exposed`, avec un avertissement
+si `Protected` a été déclaré.
+
+**1. Registre de chaque contrôleur.** Clé
+`HKEY_LOCAL_MACHINE\System\CurrentControlSet\services\KDC`, valeur
+`DefaultDomainSupportedEncTypes` (REG_DWORD) - chemin donné par la page Microsoft
+Learn « Detect and remediate RC4 usage in Kerberos ».
+
+- Une valeur qui contient le bit RC4 (`0x4`) suffit à classer le contrôleur exposé.
+- **Une valeur absente ne prouve rien sans le niveau de correctifs.** Sur un
+  contrôleur antérieur aux mises à jour d'avril 2026, l'absence de valeur vaut
+  l'ancien comportement par défaut, qui autorise RC4. Il faut donc relever aussi le
+  niveau de correctifs : `CurrentBuild` et `UBR` sous
+  `HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion`, ou la liste des
+  mises à jour installées, à comparer avec l'historique des mises à jour Microsoft
+  du système concerné.
+- Sur un contrôleur mis à jour entre avril et juillet 2026, relever aussi
+  `RC4DefaultDisablementPhase` sous
+  `HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters`
+  : elle permettait encore le retour arrière. Elle n'est plus lue depuis les mises
+  à jour de juillet 2026.
+- Droits et dépendances : lecture distante du registre (service RemoteRegistry
+  démarré, accès réservé par défaut aux administrateurs), ou exécution à distance
+  par WinRM (`Invoke-Command`, administrateur du contrôleur).
+
+**2. Journal Système de chaque contrôleur.** L'événement KDCSVC **205** signale une
+valeur `DefaultDomainSupportedEncTypes` explicite qui autorise autre chose
+qu'AES-SHA1. Il est journalisé au démarrage du service KDC.
+
+- Sa présence depuis le dernier démarrage prouve l'exposition.
+- **Son absence ne prouve rien** : le journal a pu tourner depuis ce démarrage, et
+  un contrôleur jamais mis à jour ne le journalise pas.
+- Droits et dépendances : membre de *Event Log Readers* ou administrateur, règles
+  de pare-feu de gestion à distance du journal, ou WinRM.
+
+Le même journal porte les refus : 203 (client RC4 seul, compte sans attribut), 208
+(client RC4 seul, compte AES seul), 204 / 209 (compte sans clé AES). Leur collecte
+par le SIEM, à côté des 4769 du journal Sécurité, fait partie des recommandations.
+
+**Contrôleur injoignable.** Un contrôleur qui n'a pas pu être vérifié rend l'état
+global inconnu : la déclaration reste `Unknown`, et le rapport le dit.
+
+La colonne `Rc4Basis` du rapport indique, pour chaque compte, si le classement
+vient de son attribut (`Attribute`) ou de l'état déclaré des contrôleurs
+(`DcPosture:Protected`, `DcPosture:Exposed`, `DcPosture:Unknown`). Le lecteur
+sait ainsi quelles lignes reposent sur cette vérification.
+
 ## Les limites font partie du livrable
 
 Ce que l'audit ne couvre pas s'écrit dans le rapport au même titre que les

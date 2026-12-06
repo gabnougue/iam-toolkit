@@ -36,7 +36,7 @@ English.
 | `Get-InactiveUsers.ps1` | Enabled accounts with no recent logon activity |
 | `Get-PrivilegedUsers.ps1` | Members (direct and nested) of sensitive AD groups |
 | `Get-PasswordNeverExpires.ps1` | Accounts flagged with `PasswordNeverExpires` |
-| `Get-KerberoastableAccounts.ps1` | User accounts carrying an SPN (Kerberoasting exposure), graded by privilege and accepted encryption types |
+| `Get-KerberoastableAccounts.ps1` | User accounts carrying an SPN (Kerberoasting exposure), graded by privilege and RC4 exposure - the account's encryption types, and for accounts without them the DCs' RC4 posture after CVE-2026-20833 (`-DcRc4Posture`) |
 | `Get-DangerousAdPermissions.ps1` | Domain Admin-equivalent rights granted by ACLs rather than membership: DCSync, `WriteDacl` / `WriteOwner` / full control, write on `member` and Self-Membership, reset password, unexpected owners - on the domain root, AdminSDHolder and the 13 audited groups, with what SDProp copied from AdminSDHolder told apart |
 | `Get-CorrelatedRisks.ps1` | Reads the first four CSVs above (no directory access) and lists the accounts whose findings combine into a compromise path, graded by explicit rules (R1-R10) with their justification - no numeric score |
 
@@ -100,7 +100,7 @@ a state whose expected output is known in advance.
 - [`lab/lab-setup.md`](lab/lab-setup.md) — building the DC from scratch, on a
   hypervisor or on Azure, with the gotchas specific to each
 - [`lab/seed-test-users.ps1`](lab/seed-test-users.ps1) — populates the domain with
-  38 users and clustered misconfigurations, including five kerberoastable service
+  40 users and clustered misconfigurations, including seven kerberoastable service
   accounts and three accounts holding Domain Admin-equivalent ACL rights without
   any group membership (idempotent)
 - [`lab/lab-scenarios.md`](lab/lab-scenarios.md) — the 17 scenarios the lab

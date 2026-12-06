@@ -19,12 +19,14 @@ experience required.
 - DNS hosted on the DC itself
 - Root OU structure created (`IT`, `HR`, `Finance`, `Management`, `Service Accounts`,
   `Disabled Users`)
-- ~38 seeded users with intentional IAM misconfigurations, including 5 service
+- ~40 seeded users with intentional IAM misconfigurations, including 7 service
   accounts with an SPN for the Kerberoasting audit and 3 accounts holding Domain
   Admin-equivalent directory permissions without any group membership
 - 5 custom groups, including 2 empty/orphan groups
 - Cross-references to existing built-in groups (`Domain Admins`, `Backup Operators`,
   `Account Operators`)
+- Optionally (Step 13), a member server joined to `lab.local`, used as a Kerberos
+  client restricted to RC4 to measure what the DC issues to an RC4-only client
 
 ---
 
@@ -479,9 +481,15 @@ mkdir C:\iam-toolkit\outputs -Force
 (Import-Csv .\outputs\inactive.csv).Count         # expect 35 — every enabled seeded account. See NOTE below.
 (Import-Csv .\outputs\privileged.csv).Count       # expect 16
 (Import-Csv .\outputs\pne.csv).Count              # expect 9
-(Import-Csv .\outputs\kerberoastable.csv).Count   # expect 5 - svc-backup Critical once SDProp has run (Step 10)
+(Import-Csv .\outputs\kerberoastable.csv).Count   # expect 7 (expected, not yet measured - 5 measured before svc-rc4aes / svc-nocipher) - svc-backup Critical once SDProp has run (Step 10)
 (Import-Csv .\outputs\dangerous-acl.csv).Count    # expect 14 - 13 Critical, 1 Medium, once SDProp has run (Step 10)
 ```
+
+The seed of December 2026 adds two Kerberoasting fixtures, `svc-rc4aes` (0x24) and
+`svc-nocipher` (0x20 alone), for the RC4 measurements of Step 13. Expected, not yet
+measured: `inactive.csv` 37 rows (40 seeded users, 37 enabled), `kerberoastable.csv`
+7 rows, `Get-CorrelatedRisks.ps1` 19 rows (the two new accounts read Medium R6). The
+counts above are those of 29 November 2026.
 
 Compared with the 27 November 2026 run (35-user seed), `inactive.csv` gains
 `svc-sync`, `svc-dirsync` and `hd-legacy`: 35 rows instead of 32. The privileged,
@@ -566,6 +574,113 @@ accented `sAMAccountName` had been accepted, leaving the group half-renamed. `-R
 restored that state. The script now reads `systemFlags` and says so (`CN locked by
 systemFlags: sAMAccountName only`). On a real French DC the CN of the builtin groups
 is localised at promotion; the lab does not reproduce that.
+
+---
+
+## Step 13 — (Optional) Member server and RC4-only client
+
+Used for point 5b of `Get-KerberoastableAccounts.ps1`: what does the DC issue, or
+refuse, when a client advertises RC4 only? A standard client always asks for AES
+first, so the DC alone cannot answer it (27 November 2026: every account readable in
+AES came back in AES). The measurement itself - accounts, expected tickets, 4769 and
+KDCSVC events - is in [sessions/2026-12-rc4-5b.md](sessions/2026-12-rc4-5b.md).
+Everything in this step is **VERIFY-ON-FIRST-RUN**: written before the first run.
+
+Why a member server and not the DC: the RC4 restriction is a machine-wide client
+policy. On the DC it would also apply to the DC's own computer account and to every
+ticket the DC requests for itself. A disposable member server keeps the restriction
+away from the KDC under test.
+
+### 13a — Create the VM (Azure for Students)
+
+Same constraints as the DC (see *Azure for Students subscriptions* above):
+
+| Setting | Value |
+|---|---|
+| Image | *Windows Server 2022 Datacenter*, publisher **MicrosoftWindowsServer** (same as the DC) |
+| Size | `Standard_B2s_v2` (or `Standard_B2as_v2`) |
+| Region | The DC's region (`spaincentral` for the current lab) |
+| Availability options | **No infrastructure redundancy required** |
+| Virtual network / subnet | **The DC's VNet and subnet** - not a new VNet |
+| Local admin username | Not `labadmin`, to tell local from domain logons apart - e.g. `srvadmin` |
+| Public inbound ports | RDP (3389), source restricted to your workstation |
+
+Before creating it, check the regional vCPU quota (*Subscriptions → Usage + quotas*):
+the two VMs need 4 vCPU of the B-series family. **Keep the local admin credentials
+at hand**: they are the way back in if domain logons fail once the client is
+restricted to RC4.
+
+### 13b — DNS and domain join
+
+The VNet DNS already points at the DC (Azure post-deploy step 2): the new VM inherits
+it through DHCP. Do not set DNS or a static IP inside Windows. Fix the private IP in
+the portal (*Network interface → IP configurations → Static*), as for the DC.
+
+From the member server, as the local admin:
+
+```powershell
+Resolve-DnsName lab.local                   # must return the DC's private IP
+Test-NetConnection -ComputerName 'PASTE-DC-PRIVATE-IP' -Port 88   # Kerberos reachable: TcpTestSucceeded True
+Rename-Computer -NewName LAB-SRV01 -Restart
+# after the restart
+Add-Computer -DomainName lab.local -Credential LAB\labadmin -Restart
+```
+
+Then log on as `LAB\labadmin`. The account that requests the tickets does not change
+which encryption types the client advertises - that is a machine setting.
+
+### 13c — Restrict the client to RC4 only
+
+**Record the state before** (the full commands are in the session runbook, step 3):
+
+- on the member server: the value `SupportedEncryptionTypes` under
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters`
+  (expected absent) and a full export of the local security policy
+  (`secedit /export /cfg C:\lab-rc4\secpol-before.inf`);
+- on the DC: `msDS-SupportedEncryptionTypes` of the `LAB-SRV01` computer object.
+  A Windows machine writes this attribute on its own computer object from its
+  client policy, so the restriction is expected to change it.
+
+Optional safety net: an Azure snapshot of the member server's OS disk.
+
+Then, on the member server: `secpol.msc` → *Local Policies → Security Options* →
+**Network security: Configure encryption types allowed for Kerberos** → tick
+**RC4_HMAC_MD5 only** → OK → restart the server.
+
+After the restart, record the same three values again. The registry path above comes
+from a Microsoft engineer's reply on Tech Community, not from a Microsoft
+documentation page: the value read after the change is what confirms it.
+
+### 13d — Restore the client
+
+Run it once the measurements are done (runbook step 4), **after** the optional
+DC-side demonstration (runbook step 5), which needs the restricted client.
+
+1. Re-import the policy exported before the change, overwriting the local security
+   database (it then no longer holds the Kerberos setting):
+
+   ```powershell
+   secedit /configure /db C:\Windows\security\database\secedit.sdb /cfg C:\lab-rc4\secpol-before.inf /overwrite /areas SECURITYPOLICY /quiet
+   ```
+
+2. Remove the registry value if it is still there (a policy removed from the
+   database is not removed from the registry - "tattooing"):
+
+   ```powershell
+   Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters' -Name SupportedEncryptionTypes -ErrorAction SilentlyContinue
+   ```
+
+3. Restart, then compare the three values with the "before" state.
+4. If `msDS-SupportedEncryptionTypes` of `LAB-SRV01` did not return to its previous
+   value, restore it from the DC (`Set-ADComputer -Replace`, or `-Clear` if it was
+   absent).
+5. If the server is no longer needed: `Remove-Computer` from the member server,
+   delete the VM and its disk in the portal, then delete the `LAB-SRV01` computer
+   object. Deleting the server is also the fallback if steps 1-4 leave it in a
+   state that cannot be explained.
+
+**Deallocate both VMs at the end of the session**: auto-shutdown is not available on
+Azure for Students.
 
 ---
 
@@ -659,7 +774,10 @@ scripts. The following are out of scope for Phase 1 and would be added if/when t
 toolkit covers the corresponding detection:
 
 - Additional domain controllers (would let you exercise `-AccurateMode` on
-  `Get-InactiveUsers.ps1`)
+  `Get-InactiveUsers.ps1`, and a DC with a different RC4 posture for
+  `Get-KerberoastableAccounts.ps1 -DcRc4Posture`)
+- Read-only domain controllers (the RODC clause of the DC listing in
+  `Get-KerberoastableAccounts.ps1` and the `krbtgt_<n>` exclusion)
 - Domain trusts and Foreign Security Principals (would exercise the FSP handling in
   `Get-PrivilegedUsers.ps1`)
 - Group Managed Service Accounts (requires `Add-KdsRootKey` and a second waiting
