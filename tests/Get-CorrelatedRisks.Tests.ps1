@@ -168,6 +168,20 @@ Describe 'PrivilegeLevel by GroupSid' {
         ($r.Warnings -join "`n") | Should -Match "group 'Domain Admins \(S-1-5-21-1-2-3-1500\)' is not in the privilege table"
     }
 
+    It 'keeps reading the rows that follow an unknown group (regression: loop variable overwritten)' {
+        # Before the fix, the unknown-group label overwrote $label, the loop
+        # variable of the input being read: every later row of privileged-users.csv
+        # was skipped, and a Domain Admin read Low R9 with ReportCount 0.
+        $f = New-SidFixture -Name 'unknownfirst' -Priv @(
+            (New-PrivSidRow 'aaa' 'Weird' 'S-1-5-21-9-9-9-7777'),
+            (New-PrivSidRow 'bbb' 'Domain Admins' 'S-1-5-21-9-9-9-512'))
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $bbb = @($r.Rows | Where-Object SamAccountName -eq 'bbb')[0]
+        $bbb.PrivilegeLevel | Should -Be 'DomainEquivalent'
+        $bbb.ReportCount    | Should -Be 1
+        $bbb.RulesTriggered | Should -Be 'R10'
+    }
+
     It 'falls back on the name, with a warning, for a row whose GroupSid is empty' {
         $f = New-SidFixture -Name 'emptysid' -Priv (New-PrivSidRow 'jadams' 'Domain Admins' '')
         $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
