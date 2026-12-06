@@ -626,10 +626,16 @@ Rename-Computer -NewName LAB-SRV01 -Restart
 Add-Computer -DomainName lab.local -Credential LAB\labadmin -Restart
 ```
 
-Then log on as `LAB\labadmin`. The account that requests the tickets does not change
-which encryption types the client advertises - that is a machine setting.
+Then log on as `LAB\labadmin`. The ticket requests themselves are made by an
+unprivileged domain account, `kerb-tester`, created for the session and disabled at
+its end (runbook, step 2b), through `runas`. The account does not change which
+encryption types the client advertises - that is a machine setting - but it keeps
+the measurement close to what an ordinary user can do.
 
 ### 13c — Restrict the client to RC4 only
+
+No snapshot: if the restoration of 13d does not bring the server back to the
+state recorded here, the server is deleted (13e).
 
 **Record the state before** (the full commands are in the session runbook, step 3):
 
@@ -640,8 +646,6 @@ which encryption types the client advertises - that is a machine setting.
 - on the DC: `msDS-SupportedEncryptionTypes` of the `LAB-SRV01` computer object.
   A Windows machine writes this attribute on its own computer object from its
   client policy, so the restriction is expected to change it.
-
-Optional safety net: an Azure snapshot of the member server's OS disk.
 
 Then, on the member server: `secpol.msc` → *Local Policies → Security Options* →
 **Network security: Configure encryption types allowed for Kerberos** → tick
@@ -670,17 +674,73 @@ DC-side demonstration (runbook step 5), which needs the restricted client.
    Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters' -Name SupportedEncryptionTypes -ErrorAction SilentlyContinue
    ```
 
-3. Restart, then compare the three values with the "before" state.
-4. If `msDS-SupportedEncryptionTypes` of `LAB-SRV01` did not return to its previous
-   value, restore it from the DC (`Set-ADComputer -Replace`, or `-Clear` if it was
-   absent).
-5. If the server is no longer needed: `Remove-Computer` from the member server,
-   delete the VM and its disk in the portal, then delete the `LAB-SRV01` computer
-   object. Deleting the server is also the fallback if steps 1-4 leave it in a
-   state that cannot be explained.
+3. Restart, then check the three values against the "before" state: the exported
+   policy, a standard ticket round identical to the one taken before the
+   restriction, and `msDS-SupportedEncryptionTypes` of `LAB-SRV01`.
 
-**Deallocate both VMs at the end of the session**: auto-shutdown is not available on
-Azure for Students.
+**If any of the three differs, or a step above fails, the server is deleted (13e),
+not repaired.** It is disposable by design; a lab client in an unexplained state
+would contaminate every later measurement.
+
+### 13e — Delete the member server
+
+In this order: Azure resources first (a running, still-joined server would
+re-register its DNS record), then the directory. Record what is deleted.
+
+**Azure** - from Cloud Shell (Bash). List first, check the names, then delete:
+
+```bash
+RG='PASTE-RESOURCE-GROUP'
+VM='PASTE-AZURE-VM-NAME'     # the name given at 13a, e.g. lab-srv01
+az resource list -g "$RG" --query "[].{name:name, type:type}" -o table
+OSDISK=$(az vm show -g "$RG" -n "$VM" --query storageProfile.osDisk.managedDisk.id -o tsv)
+NICS=$(az vm show -g "$RG" -n "$VM" --query "networkProfile.networkInterfaces[].id" -o tsv)
+PIPS=""; NSGS=""
+for nic in $NICS; do
+  PIPS="$PIPS $(az network nic show --ids "$nic" --query "ipConfigurations[].publicIPAddress.id" -o tsv)"
+  NSGS="$NSGS $(az network nic show --ids "$nic" --query "networkSecurityGroup.id" -o tsv)"
+done
+echo "OS disk:    $OSDISK"; echo "NICs:       $NICS"; echo "Public IPs: $PIPS"; echo "NSGs:       $NSGS"
+```
+
+Every ID printed must carry the member server's name. **The NSG is deleted only if
+it belongs to the member server alone** (the portal's default is `<vm>-nsg`); never
+delete an NSG, VNet or subnet shared with the DC.
+
+```bash
+az vm delete -g "$RG" -n "$VM" --yes
+az disk delete --ids "$OSDISK" --yes
+for nic in $NICS; do az network nic delete --ids "$nic"; done
+for pip in $PIPS; do az network public-ip delete --ids "$pip"; done
+# Only after checking its name above:
+# az network nsg delete --ids 'PASTE-MEMBER-SERVER-NSG-ID'
+az resource list -g "$RG" --query "[].{name:name, type:type}" -o table
+```
+
+Expected after: no resource carrying the member server's name; the DC, its disk,
+NIC, public IP, NSG and the VNet unchanged.
+
+**Directory and DNS** - on the DC, as `LAB\labadmin`, elevated:
+
+```powershell
+$SrvName = 'LAB-SRV01'
+'--- before'
+Get-ADComputer -Identity $SrvName | Select-Object Name, DistinguishedName | Format-List
+Get-DnsServerResourceRecord -ZoneName 'lab.local' -Name $SrvName -ErrorAction SilentlyContinue | Format-Table -AutoSize
+Get-ADComputer -Identity $SrvName | Remove-ADObject -Recursive -Confirm:$false
+Get-DnsServerResourceRecord -ZoneName 'lab.local' -Name $SrvName -ErrorAction SilentlyContinue |
+    Remove-DnsServerResourceRecord -ZoneName 'lab.local' -Force
+'--- after'
+'Computer objects: {0}' -f @(Get-ADComputer -Filter "Name -eq '$SrvName'").Count
+'DNS records: {0}' -f @(Get-DnsServerResourceRecord -ZoneName 'lab.local' -Name $SrvName -ErrorAction SilentlyContinue).Count
+```
+
+Expected after: `Computer objects: 0`, `DNS records: 0`. `-Recursive` removes the
+leaf objects a computer account can carry (BitLocker or similar children): a plain
+`Remove-ADComputer` refuses a non-leaf object.
+
+**Deallocate every VM still present at the end of the session**: auto-shutdown is
+not available on Azure for Students.
 
 ---
 
