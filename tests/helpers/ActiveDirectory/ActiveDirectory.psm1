@@ -78,6 +78,12 @@ function Get-ADServiceAccount {
     Invoke-AdStub 'Get-ADServiceAccount' $PSBoundParameters
 }
 
+function Get-ADComputer {
+    [CmdletBinding()]
+    param($Identity, [string]$Filter, [string]$LDAPFilter, $Properties, [string]$SearchBase, [string]$Server, $SearchScope)
+    Invoke-AdStub 'Get-ADComputer' $PSBoundParameters
+}
+
 function Get-ADDomainController {
     [CmdletBinding()]
     param($Identity, [string]$Filter, [string]$Server)
