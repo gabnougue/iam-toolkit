@@ -254,6 +254,86 @@ Describe 'R4 - privileged account, AES-only SPN' {
     }
 }
 
+Describe 'Kerberoast signal - Rc4Exposure first, EncryptionType as a fallback' {
+    BeforeAll {
+        # Header of Get-KerberoastableAccounts.ps1 after the rc4-wip change.
+        $script:KerbRc4Header = '"Severity","SamAccountName","DisplayName","ServicePrincipalName","EncryptionType","SupportedEncryptionTypesRaw","Rc4Exposure","Rc4Basis","PasswordAge","PasswordLastSet","AdminCount","Enabled","OU","DistinguishedName"'
+        function New-KerbRc4Row { param($Sam, $Enc, $Exposure, $Basis) '"Low","{0}","{0}","HTTP/{0}.t.local","{1}","","{2}","{3}","300","2026-01-01 00:00:00","","True","DC=t,DC=local","CN={0},DC=t,DC=local"' -f $Sam, $Enc, $Exposure, $Basis }
+        function New-Rc4Fixture {
+            param([string]$Name, [string[]]$Kerb, [string[]]$Priv = @())
+            $f = New-Fixture -Name $Name -Priv $Priv
+            Set-Content -LiteralPath $f.KerberoastableCsv -Value (@($KerbRc4Header) + $Kerb)
+            return $f
+        }
+        function Get-KerbMap {
+            param($Rows)
+            $map = @{}
+            foreach ($row in $Rows) { $map[$row.SamAccountName] = '{0}|{1}|{2}' -f $row.Severity, $row.RulesTriggered, $row.Kerberoast }
+            return $map
+        }
+    }
+
+    It 'reads Rc4Exposure: NotConfigured under a protected posture is AESOnly (R7), no fallback warning' {
+        $f = New-Rc4Fixture -Name 'rc4col' -Kerb @(
+            (New-KerbRc4Row 'svc-default' 'NotConfigured' 'NotExposed' 'DcPosture:Protected'),
+            (New-KerbRc4Row 'svc-mixed'   'RC4+AES'       'Exposed'    'Attribute'),
+            (New-KerbRc4Row 'svc-nocipher' 'NoTicketCipher' 'Exposed'  'Attribute'))
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $map = Get-KerbMap $r.Rows
+        $map['svc-default']  | Should -Be 'Low|R7|AESOnly'
+        $map['svc-mixed']    | Should -Be 'Medium|R6|RC4Exposed'
+        $map['svc-nocipher'] | Should -Be 'Medium|R6|RC4Exposed'
+        ($r.Warnings -join "`n") | Should -Not -Match 'Rc4Exposure'
+        ($r.Warnings -join "`n") | Should -Not -Match 'unrecognised EncryptionType'
+    }
+
+    It 'follows Rc4Exposure over EncryptionType: NotConfigured graded Exposed stays RC4Exposed' {
+        $f = New-Rc4Fixture -Name 'rc4unknown' -Kerb (New-KerbRc4Row 'svc-default' 'NotConfigured' 'Exposed' 'DcPosture:Unknown')
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        (Get-KerbMap $r.Rows)['svc-default'] | Should -Be 'Medium|R6|RC4Exposed'
+    }
+
+    It 'grades a privileged NotExposed account R4 (High), an Exposed one R1 (Critical)' {
+        $f = New-Rc4Fixture -Name 'rc4priv' `
+            -Priv @((New-PrivRow 'svc-a' 'Domain Admins'), (New-PrivRow 'svc-b' 'Domain Admins')) `
+            -Kerb @((New-KerbRc4Row 'svc-a' 'NotConfigured' 'NotExposed' 'DcPosture:Protected'),
+                    (New-KerbRc4Row 'svc-b' 'NotConfigured' 'Exposed' 'DcPosture:Exposed'))
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $map = Get-KerbMap $r.Rows
+        $map['svc-a'] | Should -Be 'High|R4|AESOnly'
+        $map['svc-b'] | Should -Be 'Critical|R1|RC4Exposed'
+    }
+
+    It 'falls back on EncryptionType for an empty or unrecognised Rc4Exposure cell, naming the account' {
+        $f = New-Rc4Fixture -Name 'rc4cell' -Kerb @(
+            (New-KerbRc4Row 'svc-empty' 'AES' '' ''),
+            (New-KerbRc4Row 'svc-odd'   'NotConfigured' 'Maybe' ''))
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $map = Get-KerbMap $r.Rows
+        $map['svc-empty'] | Should -Be 'Low|R7|AESOnly'
+        $map['svc-odd']   | Should -Be 'Medium|R6|RC4Exposed'
+        ($r.Warnings -join "`n") | Should -Match "Rc4Exposure '' on 'svc-empty' not recognised - graded from EncryptionType"
+        ($r.Warnings -join "`n") | Should -Match "Rc4Exposure 'Maybe' on 'svc-odd' not recognised"
+    }
+
+    It 'falls back on EncryptionType, with one warning, for a CSV without the column (v1.5.0 and earlier)' {
+        $f = New-Fixture -Name 'rc4old' -Kerb @((New-KerbRow 'svc-default' 'NotConfigured'), (New-KerbRow 'svc-modern' 'AES'), (New-KerbRow 'svc-nc' 'NoTicketCipher'))
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        $map = Get-KerbMap $r.Rows
+        $map['svc-default'] | Should -Be 'Medium|R6|RC4Exposed'
+        $map['svc-modern']  | Should -Be 'Low|R7|AESOnly'
+        $map['svc-nc']      | Should -Be 'Medium|R6|RC4Exposed'
+        @($r.Warnings | Where-Object { $_ -match 'Rc4Exposure column missing: graded from EncryptionType' }).Count | Should -Be 1
+        ($r.Warnings -join "`n") | Should -Not -Match 'unrecognised EncryptionType'
+    }
+
+    It 'does not warn about the column on a header-only kerberoastable CSV' {
+        $f = New-Fixture -Name 'rc4oldempty' -Priv (New-PrivRow 'jadams' 'Domain Admins')
+        $r = Invoke-Sut ($f + @{ TotalEnabledAccounts = 100 })
+        ($r.Warnings -join "`n") | Should -Not -Match 'Rc4Exposure column missing'
+    }
+}
+
 Describe 'R9 - adminCount orphan' {
     It 'flags AdminCount = 1 on an account absent from privileged-users' {
         $f = New-Fixture -Name 'r9' -Priv (New-PrivRow 'still-da' 'Domain Admins') `
