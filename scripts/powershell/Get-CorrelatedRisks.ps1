@@ -532,8 +532,9 @@ foreach ($label in $inputs.Keys) {
                 $tier = $null
                 if ($null -ne $canonical -and $PRIVILEGE_TIERS.ContainsKey($canonical)) { $tier = $PRIVILEGE_TIERS[$canonical] }
                 if (-not $tier) {
-                    $label = if ($groupSid) { '{0} ({1})' -f $group, $groupSid } else { $group }
-                    [void]$unknownGroups.Add($label)
+                    # Not $label: that is the loop variable of the input being read.
+                    $unknownGroupLabel = if ($groupSid) { '{0} ({1})' -f $group, $groupSid } else { $group }
+                    [void]$unknownGroups.Add($unknownGroupLabel)
                     $tier = 'Operator'
                 }
                 if ($PRIVILEGE_RANK[$tier] -gt $PRIVILEGE_RANK[$rec.Tier]) { $rec.Tier = $tier }
