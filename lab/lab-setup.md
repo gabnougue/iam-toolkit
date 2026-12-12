@@ -597,6 +597,7 @@ Same constraints as the DC (see *Azure for Students subscriptions* above):
 
 | Setting | Value |
 |---|---|
+| Virtual machine name | `SRV01` - Azure gives this name to Windows at creation, so no rename is needed (same convention as `DC01`) |
 | Image | *Windows Server 2022 Datacenter*, publisher **MicrosoftWindowsServer** (same as the DC) |
 | Size | `Standard_B2s_v2` (or `Standard_B2as_v2`) |
 | Region | The DC's region (`spaincentral` for the current lab) |
@@ -621,8 +622,6 @@ From the member server, as the local admin:
 ```powershell
 Resolve-DnsName lab.local                   # must return the DC's private IP
 Test-NetConnection -ComputerName 'PASTE-DC-PRIVATE-IP' -Port 88   # Kerberos reachable: TcpTestSucceeded True
-Rename-Computer -NewName LAB-SRV01 -Restart
-# after the restart
 Add-Computer -DomainName lab.local -Credential LAB\labadmin -Restart
 ```
 
@@ -643,7 +642,7 @@ state recorded here, the server is deleted (13e).
   `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters`
   (expected absent) and a full export of the local security policy
   (`secedit /export /cfg C:\lab-rc4\secpol-before.inf`);
-- on the DC: `msDS-SupportedEncryptionTypes` of the `LAB-SRV01` computer object.
+- on the DC: `msDS-SupportedEncryptionTypes` of the `SRV01` computer object.
   A Windows machine writes this attribute on its own computer object from its
   client policy, so the restriction is expected to change it.
 
@@ -676,7 +675,7 @@ DC-side demonstration (runbook step 5), which needs the restricted client.
 
 3. Restart, then check the three values against the "before" state: the exported
    policy, a standard ticket round identical to the one taken before the
-   restriction, and `msDS-SupportedEncryptionTypes` of `LAB-SRV01`.
+   restriction, and `msDS-SupportedEncryptionTypes` of `SRV01`.
 
 **If any of the three differs, or a step above fails, the server is deleted (13e),
 not repaired.** It is disposable by design; a lab client in an unexplained state
@@ -691,7 +690,7 @@ re-register its DNS record), then the directory. Record what is deleted.
 
 ```bash
 RG='PASTE-RESOURCE-GROUP'
-VM='PASTE-AZURE-VM-NAME'     # the name given at 13a, e.g. lab-srv01
+VM='SRV01'                  # the VM name given at 13a
 az resource list -g "$RG" --query "[].{name:name, type:type}" -o table
 OSDISK=$(az vm show -g "$RG" -n "$VM" --query storageProfile.osDisk.managedDisk.id -o tsv)
 NICS=$(az vm show -g "$RG" -n "$VM" --query "networkProfile.networkInterfaces[].id" -o tsv)
@@ -723,7 +722,7 @@ NIC, public IP, NSG and the VNet unchanged.
 **Directory and DNS** - on the DC, as `LAB\labadmin`, elevated:
 
 ```powershell
-$SrvName = 'LAB-SRV01'
+$SrvName = 'SRV01'
 '--- before'
 Get-ADComputer -Identity $SrvName | Select-Object Name, DistinguishedName | Format-List
 Get-DnsServerResourceRecord -ZoneName 'lab.local' -Name $SrvName -ErrorAction SilentlyContinue | Format-Table -AutoSize
