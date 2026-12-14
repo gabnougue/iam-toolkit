@@ -269,6 +269,17 @@
         -IncludeDisabled. Their keys are random and system-managed; they are not a
         Kerberoasting target and are always excluded.
 
+    Observation - computer accounts (lab.local, 12/14-Dec-2026, one machine):
+      A Windows Server 2022 member server (November 2026 cumulative), once joined
+      to the domain, wrote msDS-SupportedEncryptionTypes = 28 (0x1C, RC4 + AES128 +
+      AES256) on its own computer object, with the default client policy and
+      before any restriction. A computer account therefore declares RC4
+      explicitly and falls outside the protection the CVE-2026-20833 updates give
+      to accounts without the attribute. Not a Kerberoasting finding (random
+      machine password, see Threat model) and out of scope of this script;
+      recorded because RC4 service tickets for computer services remain possible
+      on a fully patched domain.
+
     Remediation, in order of preference:
       1. Remove the SPN if nothing uses it (stale SPNs from decommissioned services
          are common).
