@@ -26,6 +26,9 @@
     domain controllers, not on the account: since the CVE-2026-20833 updates
     (KB5073381) an up-to-date DC applies AES-SHA1 only to such accounts, an
     out-of-date DC or one forced by DefaultDomainSupportedEncTypes still serves RC4.
+    Two attribute values are graded the same way, from measurements on lab.local:
+    RC4+AES (0x1C), which got an AES ticket even for a client advertising RC4 only,
+    and NoTicketCipher (0x20 alone), which the KDC handled like an absent attribute.
     The script cannot read the DCs' registry or event logs (that would need
     administrative rights on every DC). The auditor states the DCs' posture with
     -DcRc4Posture; the script reads the DCs' operating system from the directory
@@ -47,7 +50,8 @@
                   RC4).
       Protected - every DC is up to date (July 2026 or later) and none has a
                   DefaultDomainSupportedEncTypes value that includes RC4.
-    Only affects NotConfigured rows. The operating systems read from the directory
+    Only affects NotConfigured, NoTicketCipher and RC4+AES rows. The operating
+    systems read from the directory
     can turn Unknown or Protected into Exposed, never the other way round; a
     Protected declaration they contradict raises a warning.
 
@@ -111,9 +115,12 @@
         later. That is why an AES-only account with an old password stays in the
         report (Low or High tier) rather than disappearing from it.
         The attacker chooses the encryption types the request advertises, and
-        chooses the DC it sends the request to. What counts is therefore what the
-        account declares and what the weakest DC accepts, not what a standard
-        client happens to receive.
+        chooses the DC it sends the request to. Measured on lab.local (KDC at the
+        November 2026 level, 29-Dec-2026): the advertised list decides the session
+        key only; the KDC picks the ticket cipher from the service account. An
+        RC4-only request against an RC4+AES account got an AES256 ticket with an
+        RC4 session key. What counts is therefore what the account declares and
+        what the weakest DC does with it, not what a standard client receives.
 
       Why detect the configuration rather than the attack
         The ticket request is a legitimate operation. On the domain controller it
@@ -160,17 +167,22 @@
       EncryptionType values (fixed strings):
         AES            - only AES bits among the cipher bits.
         RC4            - RC4 set, no AES (0x04, 0x24, ...).
-        RC4+AES        - both set (0x1C, 0x3C, ...). The account keeps an RC4 key
-                         and declares RC4 as accepted: a client that advertises RC4
-                         only gets an RC4 ticket - expected, not yet measured (point
-                         5b of the Validation status). A standard client gets AES256
-                         (lab.local, 27-Nov-2026), which says nothing about an
-                         attacker.
+        RC4+AES        - both set (0x1C, 0x3C, ...). The account declares RC4 as
+                         accepted, but the ticket follows the strongest cipher of
+                         the account: AES256 for a standard client (27-Nov-2026)
+                         AND for a client advertising RC4 only (29-Dec-2026, RC4
+                         session key), on a KDC at the November 2026 level. Graded
+                         from the DC posture (see below), not from the attribute.
+                         Remediation unchanged: 0x18, to close the migration.
         DES / DES+...  - legacy DES bits present. Graded RC4-exposed (worse).
         NoTicketCipher - attribute set to a non-zero value with no cipher bit (0x20
-                         alone, a feature flag alone). The attribute is present, so
-                         it is not "not configured"; how the KDC treats it is not
-                         documented in KB5073381. Graded RC4-exposed.
+                         alone, a feature flag alone). Not documented in KB5073381.
+                         Measured on lab.local for 0x20 alone: AES256 ticket for a
+                         standard client (14-Dec-2026), refused with KDCSVC 203 for
+                         an RC4-only client (29-Dec-2026) - the KDC handles it like
+                         an absent attribute. Graded exactly like NotConfigured; the
+                         label is kept because the remediation differs (a value was
+                         set, wrongly). A feature flag alone was not measured.
         NotConfigured  - attribute absent, or 0 (krbtgt carries 0). That 0 is read
                          by the KDC like an absent attribute is assumed, not
                          documented in KB5073381. See below.
@@ -212,13 +224,28 @@
              DefaultDomainSupportedEncTypes) AES-SHA1 only: refused.
         209  account AES-SHA1 only but without AES keys: refused.
       The KB lists every one of them as Warning in its table and calls 203 / 208
-      errors in its comments: the level is to be read on a real DC.
+      errors in its comments. Measured on lab.local (29/31-Dec-2026): provider
+      Microsoft-Windows-Kerberos-Key-Distribution-Center; 203 and 208 at level
+      Error, 205 at level Warning. A refusal also leaves a failed 4769 with Status
+      0xE (KDC_ERR_ETYPE_NOTSUPP) - not stated by the KB, and only when failure
+      auditing is enabled on "Kerberos Service Ticket Operations" (the default of
+      a Server 2022 DC is Success only, measured 12-Dec-2026).
+      DefaultDomainSupportedEncTypes forced to 0x1C (lab.local, 31-Dec-2026): the
+      RC4-only request for svc-default was no longer refused and got an AES256
+      ticket with an RC4 session key - the same effect as an 0x1C attribute.
+      A DefaultDomainSupportedEncTypes without any AES bit (0x4) was not tested.
 
     DC RC4 posture (-DcRc4Posture), and how the auditor establishes it:
-      Rc4Exposure of a NotConfigured row follows the effective posture:
+      Rc4Exposure of a NotConfigured, NoTicketCipher or RC4+AES row follows the
+      effective posture:
         Protected -> NotExposed; Exposed or Unknown -> Exposed.
       Every other row is graded from its attribute alone (Rc4Basis = Attribute):
-        AES -> NotExposed; RC4, RC4+AES, DES..., NoTicketCipher -> Exposed.
+        AES -> NotExposed; RC4 (0x04, 0x24), DES... -> Exposed.
+      RC4+AES follows the posture because its AES ticket was measured on one KDC
+      only, at the November 2026 level (20348.5873), with an RC4-only client and
+      with DefaultDomainSupportedEncTypes forced to 0x1C. Whether every KDC, at
+      every patch level, picks the ticket cipher from the account the same way is
+      not established here: Unknown and Exposed keep the conservative grade.
       What the script reads itself (LDAP, no privilege): operatingSystem and
       operatingSystemVersion of every DC of the domain, RODCs included
       (userAccountControl SERVER_TRUST_ACCOUNT or PARTIAL_SECRETS_ACCOUNT). A DC
@@ -245,6 +272,11 @@
       requests for it (KDCSVC 204 / 209) - an outage, not an exposure. A very old
       PasswordAge on an AES or NotConfigured row is the cue: reset the password and
       the AES keys are generated.
+      Limit of the grading: an RC4+AES account without AES keys can only get an
+      RC4 ticket (its only key) despite its attribute - expected from the
+      documentation, not measured. The keys are not readable over LDAP: under
+      -DcRc4Posture Protected such an account is graded NotExposed although it is
+      exposed. PasswordAge is the only cue the script exports.
 
     Privilege is read from adminCount - it can be wrong in both directions:
       Under-grading: adminCount is set by SDProp, which runs every 60 minutes of
@@ -289,9 +321,11 @@
          to AES only (0x18), reset the password to a long random value (25+
          characters) so AES keys are regenerated, and remove privileged group
          membership in favour of narrowly delegated rights.
-      The CVE-2026-20833 updates protect accounts without the attribute only; an
-      account whose attribute still includes RC4 (RC4+AES, 0x24) stays exposed on
-      a fully patched domain and needs step 3.
+      The CVE-2026-20833 updates protect accounts without the attribute only. An
+      account at 0x24 (RC4 ticket, AES session keys) stays exposed on a fully
+      patched domain and needs step 3 - RC4 ticket measured on lab.local. An
+      account at 0x1C got AES tickets on the measured KDC, but still needs step 3
+      to close the migration and to stop depending on each DC's behaviour.
 
     Validation status - first run against lab.local on 27-Nov-2026:
       The lab was rebuilt on Azure for Students (single DC) from
@@ -314,19 +348,24 @@
            and svc-modern (0x18) -> AES256 (0x12). klist and 4769 agree. The AES256
            ticket of svc-default is what the KB5073381 default (0x18) predicts on
            an up-to-date DC.
-      Not yet verified - VERIFY-ON-FIRST-RUN (session lab/sessions/2026-12-rc4-5b.md):
-        5b. A member server restricted to RC4 only requests a ticket for each
-           fixture. Expected: svc-web, svc-backup, svc-rc4aes (0x24) -> RC4;
-           svc-mixed (0x1C) -> RC4 (the open question); svc-modern (0x18) ->
-           refused, KDCSVC 208; svc-default (absent) -> refused, KDCSVC 203;
-           svc-nocipher (0x20) -> no documented expectation. Whether a refusal
-           also leaves a failed 4769 with 0xE is to be measured.
-        6. The DC listing: operatingSystem / operatingSystemVersion of the lab DC
-           as the AD module returns them, and the Covered assessment of build
-           20348. The RODC clause (PARTIAL_SECRETS_ACCOUNT) and the other builds
-           cannot be exercised on the lab (single writable DC, Server 2022).
+      Verified in the session of 12-31 Dec 2026 (lab/sessions/2026-12-rc4-5b.md;
+      KDC DC01 20348.5873, client SRV01 20348.6019):
+        5b. Member server restricted to RC4 only (client policy 0x4), ticket
+           requested by an unprivileged account for each fixture: svc-web,
+           svc-backup (0x04) and svc-rc4aes (0x24) -> RC4 ticket (0x17);
+           svc-mixed (0x1C) -> AES256 ticket (0x12), RC4 session key;
+           svc-modern (0x18) -> refused, KDCSVC 208 (Error), 4769 failure 0xE;
+           svc-default (absent) and svc-nocipher (0x20) -> refused, KDCSVC 203
+           (Error), 4769 failure 0xE.
+        6. The DC listing: 'Windows Server 2022 Datacenter' / '10.0 (20348)' on
+           the lab DC (12-Dec-2026), Covered, no warning. The RODC clause
+           (PARTIAL_SECRETS_ACCOUNT) and the other builds cannot be exercised on
+           the lab (single writable DC, Server 2022).
+      Not yet verified - VERIFY-ON-FIRST-RUN:
         7. Rc4Exposure / Rc4Basis on the seeded fixtures under the three
-           postures (Unknown, Exposed, Protected).
+           postures, with RC4+AES and NoTicketCipher graded from the posture
+           (decision of 31-Dec-2026). The previous grading (both on their
+           attribute) was measured on 12/14-Dec-2026, exactly as expected.
       Covered by Pester (tests/Get-KerberoastableAccounts.Tests.ps1, pwsh 7):
       the decoding of every mask listed above, the OS assessment, the posture
       resolution and the grading.
@@ -546,13 +585,22 @@ function Resolve-DcRc4Posture {
     }
 }
 
+# Labels whose RC4 exposure is decided by the DC posture, not by the attribute
+# (see "DC RC4 posture" in .NOTES):
+#   NotConfigured  - the DC applies its own default (KB5073381).
+#   NoTicketCipher - handled by the KDC like an absent attribute (KDCSVC 203,
+#                    lab.local 29-Dec-2026).
+#   RC4+AES        - AES ticket measured even for an RC4-only client, on a KDC at
+#                    the November 2026 level (lab.local 29/31-Dec-2026).
+$POSTURE_GRADED_LABELS = @('NotConfigured', 'NoTicketCipher', 'RC4+AES')
+
 function Get-Rc4Exposure {
     # EncryptionType label + effective DC posture -> conclusion and its basis.
     param(
         [Parameter(Mandatory)][string]$EncryptionType,
         [Parameter(Mandatory)][ValidateSet('Unknown', 'Exposed', 'Protected')][string]$DcPosture
     )
-    if ($EncryptionType -eq 'NotConfigured') {
+    if ($POSTURE_GRADED_LABELS -contains $EncryptionType) {
         $exposure = if ($DcPosture -eq 'Protected') { 'NotExposed' } else { 'Exposed' }
         return [pscustomobject]@{ Exposure = $exposure; Basis = "DcPosture:$DcPosture" }
     }
@@ -616,9 +664,9 @@ function Invoke-Main {
     Write-Verbose "Retrieved $(@($users).Count) user account(s) with an SPN"
 
     # DC listing, whole domain (never -SearchBase): writable DCs and RODCs.
-    # VERIFY-ON-FIRST-RUN: point 6 of the Validation status - the attribute values
-    # of the lab DC as the AD module returns them. The RODC clause cannot be
-    # exercised on the lab (no RODC).
+    # Point 6 of the Validation status, measured on lab.local 12-Dec-2026: the lab
+    # DC reads 'Windows Server 2022 Datacenter' / '10.0 (20348)'. The RODC clause
+    # cannot be exercised on the lab (no RODC).
     $dcFilter = '(|(userAccountControl:1.2.840.113556.1.4.803:={0})(userAccountControl:1.2.840.113556.1.4.803:={1}))' -f $SERVER_TRUST_ACCOUNT, $PARTIAL_SECRETS_ACCOUNT
     $dcList = New-Object System.Collections.Generic.List[object]
     $listingFailed = $false
@@ -660,10 +708,10 @@ function Invoke-Main {
         $rawEnc   = $u.$ENCTYPES_ATTR
         $encLabel = ConvertTo-EncryptionTypeLabel -RawValue $rawEnc
 
-        # VERIFY-ON-FIRST-RUN: points 5b and 7 of the Validation status - RC4+AES
-        # and 0x24 graded Exposed (RC4 ticket expected for an RC4-only client, not
-        # measured); NoTicketCipher (0x20) graded Exposed with no documented
-        # expectation; NotConfigured graded from the DC posture.
+        # VERIFY-ON-FIRST-RUN: point 7 of the Validation status - RC4+AES (0x1C)
+        # and NoTicketCipher (0x20) now graded from the DC posture, like
+        # NotConfigured (decision of 31-Dec-2026, after the 5b measurements); 0x24
+        # stays Exposed on its attribute (RC4 ticket measured).
         $rc4 = Get-Rc4Exposure -EncryptionType $encLabel -DcPosture $posture.Effective
         $privileged = ($u.adminCount -eq 1)
         $severity   = Get-KerberoastSeverity -Privileged $privileged -Rc4Exposed ($rc4.Exposure -eq 'Exposed')

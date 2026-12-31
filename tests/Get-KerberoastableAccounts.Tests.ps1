@@ -50,11 +50,20 @@ Describe 'ConvertTo-EncryptionTypeLabel' {
         ConvertTo-EncryptionTypeLabel -RawValue $Raw | Should -BeExactly $Label
     }
 
-    It 'grades every mask carrying the RC4 bit (0x04) as RC4-exposed, whatever 0x20 says' {
-        foreach ($raw in 0x04, 0x05, 0x0C, 0x14, 0x1C, 0x24, 0x2C, 0x3C, 0x10004) {
+    It 'grades every RC4 mask without an AES bit as RC4-exposed, even under Protected, whatever 0x20 says' {
+        foreach ($raw in 0x04, 0x05, 0x24, 0x10004) {
             $label = ConvertTo-EncryptionTypeLabel -RawValue $raw
             $label | Should -Match 'RC4'
             (Get-Rc4Exposure -EncryptionType $label -DcPosture 'Protected').Exposure | Should -Be 'Exposed'
+        }
+    }
+
+    It 'grades every RC4 + AES mask from the DC posture, whatever 0x20 says' {
+        foreach ($raw in 0x0C, 0x14, 0x1C, 0x2C, 0x3C, 0x1001C) {
+            $label = ConvertTo-EncryptionTypeLabel -RawValue $raw
+            $label | Should -BeExactly 'RC4+AES'
+            (Get-Rc4Exposure -EncryptionType $label -DcPosture 'Unknown').Exposure   | Should -Be 'Exposed'
+            (Get-Rc4Exposure -EncryptionType $label -DcPosture 'Protected').Exposure | Should -Be 'NotExposed'
         }
     }
 }
@@ -142,14 +151,30 @@ Describe 'Get-Rc4Exposure and severity' {
         @{ Enc = 'NotConfigured';  Posture = 'Exposed';   Exposure = 'Exposed';    Basis = 'DcPosture:Exposed' }
         @{ Enc = 'NotConfigured';  Posture = 'Protected'; Exposure = 'NotExposed'; Basis = 'DcPosture:Protected' }
         @{ Enc = 'AES';            Posture = 'Unknown';   Exposure = 'NotExposed'; Basis = 'Attribute' }
+        @{ Enc = 'AES';            Posture = 'Exposed';   Exposure = 'NotExposed'; Basis = 'Attribute' }
         @{ Enc = 'RC4';            Posture = 'Protected'; Exposure = 'Exposed';    Basis = 'Attribute' }
-        @{ Enc = 'RC4+AES';        Posture = 'Protected'; Exposure = 'Exposed';    Basis = 'Attribute' }
         @{ Enc = 'DES+RC4';        Posture = 'Protected'; Exposure = 'Exposed';    Basis = 'Attribute' }
-        @{ Enc = 'NoTicketCipher'; Posture = 'Protected'; Exposure = 'Exposed';    Basis = 'Attribute' }
+        @{ Enc = 'DES+RC4+AES';    Posture = 'Protected'; Exposure = 'Exposed';    Basis = 'Attribute' }
+        # RC4+AES (0x1C) and NoTicketCipher (0x20) follow the posture, like NotConfigured.
+        @{ Enc = 'RC4+AES';        Posture = 'Unknown';   Exposure = 'Exposed';    Basis = 'DcPosture:Unknown' }
+        @{ Enc = 'RC4+AES';        Posture = 'Exposed';   Exposure = 'Exposed';    Basis = 'DcPosture:Exposed' }
+        @{ Enc = 'RC4+AES';        Posture = 'Protected'; Exposure = 'NotExposed'; Basis = 'DcPosture:Protected' }
+        @{ Enc = 'NoTicketCipher'; Posture = 'Unknown';   Exposure = 'Exposed';    Basis = 'DcPosture:Unknown' }
+        @{ Enc = 'NoTicketCipher'; Posture = 'Exposed';   Exposure = 'Exposed';    Basis = 'DcPosture:Exposed' }
+        @{ Enc = 'NoTicketCipher'; Posture = 'Protected'; Exposure = 'NotExposed'; Basis = 'DcPosture:Protected' }
     ) {
         $r = Get-Rc4Exposure -EncryptionType $Enc -DcPosture $Posture
         $r.Exposure | Should -BeExactly $Exposure
         $r.Basis    | Should -BeExactly $Basis
+    }
+
+    It 'grades a privileged RC4+AES account Critical under <Posture>, High under Protected' -ForEach @(
+        @{ Posture = 'Unknown' }, @{ Posture = 'Exposed' }
+    ) {
+        $exposed = Get-Rc4Exposure -EncryptionType 'RC4+AES' -DcPosture $Posture
+        Get-KerberoastSeverity -Privileged $true -Rc4Exposed ($exposed.Exposure -eq 'Exposed') | Should -Be 'Critical'
+        $protected = Get-Rc4Exposure -EncryptionType 'RC4+AES' -DcPosture 'Protected'
+        Get-KerberoastSeverity -Privileged $true -Rc4Exposed ($protected.Exposure -eq 'Exposed') | Should -Be 'High'
     }
 
     It 'grades Critical > High > Medium > Low' {
@@ -230,28 +255,44 @@ Describe 'End to end on the seeded fixtures (AD test double)' {
         $r.Map.Count | Should -Be 7
         $r.Map['svc-backup']   | Should -Be 'Critical|RC4|Exposed|Attribute'
         $r.Map['svc-web']      | Should -Be 'Medium|RC4|Exposed|Attribute'
-        $r.Map['svc-mixed']    | Should -Be 'Medium|RC4+AES|Exposed|Attribute'
+        $r.Map['svc-mixed']    | Should -Be 'Medium|RC4+AES|Exposed|DcPosture:Unknown'
         $r.Map['svc-rc4aes']   | Should -Be 'Medium|RC4|Exposed|Attribute'
-        $r.Map['svc-nocipher'] | Should -Be 'Medium|NoTicketCipher|Exposed|Attribute'
+        $r.Map['svc-nocipher'] | Should -Be 'Medium|NoTicketCipher|Exposed|DcPosture:Unknown'
         $r.Map['svc-default']  | Should -Be 'Medium|NotConfigured|Exposed|DcPosture:Unknown'
         $r.Map['svc-modern']   | Should -Be 'Low|AES|NotExposed|Attribute'
         $r.Info | Should -Match 'DC RC4 posture: declared Unknown, effective Unknown \(1 DC\(s\) read from the directory\)\.'
         $r.Warnings | Should -BeNullOrEmpty
     }
 
-    It 'moves only svc-default to Low under -DcRc4Posture Protected' {
+    It 'grades under -DcRc4Posture Exposed exactly like Unknown, basis aside' {
+        Set-Directory @($Dc2022)
+        $r = Invoke-Kerb @{ DcRc4Posture = 'Exposed' }
+        $r.Map['svc-mixed']    | Should -Be 'Medium|RC4+AES|Exposed|DcPosture:Exposed'
+        $r.Map['svc-nocipher'] | Should -Be 'Medium|NoTicketCipher|Exposed|DcPosture:Exposed'
+        $r.Map['svc-default']  | Should -Be 'Medium|NotConfigured|Exposed|DcPosture:Exposed'
+        $r.Map['svc-web']      | Should -Be 'Medium|RC4|Exposed|Attribute'
+        @($r.Csv | Where-Object Severity -eq 'Medium').Count | Should -Be 5
+    }
+
+    It 'moves svc-default, svc-mixed and svc-nocipher to Low under -DcRc4Posture Protected' {
         Set-Directory @($Dc2022)
         $r = Invoke-Kerb @{ DcRc4Posture = 'Protected' }
-        $r.Map['svc-default'] | Should -Be 'Low|NotConfigured|NotExposed|DcPosture:Protected'
-        $r.Map['svc-mixed']   | Should -Be 'Medium|RC4+AES|Exposed|Attribute'
-        $r.Map['svc-rc4aes']  | Should -Be 'Medium|RC4|Exposed|Attribute'
-        @($r.Csv | Where-Object Severity -eq 'Medium').Count | Should -Be 4   # web, mixed, rc4aes, nocipher
+        $r.Map['svc-backup']   | Should -Be 'Critical|RC4|Exposed|Attribute'
+        $r.Map['svc-default']  | Should -Be 'Low|NotConfigured|NotExposed|DcPosture:Protected'
+        $r.Map['svc-mixed']    | Should -Be 'Low|RC4+AES|NotExposed|DcPosture:Protected'
+        $r.Map['svc-nocipher'] | Should -Be 'Low|NoTicketCipher|NotExposed|DcPosture:Protected'
+        $r.Map['svc-rc4aes']   | Should -Be 'Medium|RC4|Exposed|Attribute'
+        $r.Map['svc-web']      | Should -Be 'Medium|RC4|Exposed|Attribute'
+        $r.Map['svc-modern']   | Should -Be 'Low|AES|NotExposed|Attribute'
+        @($r.Csv | Where-Object Severity -eq 'Medium').Count | Should -Be 2   # web, rc4aes
+        @($r.Csv | Where-Object Severity -eq 'Low').Count    | Should -Be 4   # default, mixed, nocipher, modern
     }
 
     It 'keeps svc-default Medium when an old RODC contradicts Protected, with a warning' {
         Set-Directory @($Dc2022, $Rodc2008)
         $r = Invoke-Kerb @{ DcRc4Posture = 'Protected' }
         $r.Map['svc-default'] | Should -Be 'Medium|NotConfigured|Exposed|DcPosture:Exposed'
+        $r.Map['svc-mixed']   | Should -Be 'Medium|RC4+AES|Exposed|DcPosture:Exposed'
         $r.Warnings | Should -Match 'Protected is contradicted by the directory - graded Exposed: RODC01'
         $r.Info     | Should -Match 'declared Protected, effective Exposed \(2 DC\(s\)'
     }
