@@ -247,4 +247,153 @@ now carries `Rc4Exposure` and `Rc4Basis`.
   of the file, the paragraph on svc-mixed (no longer "conservative": measured AES
   ticket), correlated row count (19).
 - lab-scenarios.md (scenario 15 and the expected counts), lab-setup.md Step 11.
-- The sample report (F-01, F-05, section 5), from the text prepared on 31-Dec-2026.
+- `docs/audit-methodology.md`, section "État RC4 des contrôleurs de domaine": it
+  still describes the posture as deciding NotConfigured rows only; add RC4+AES and
+  NoTicketCipher, with the measured basis.
+- The sample report (sections 2 and 5, F-01, F-05): the texts of the appendix below,
+  **approved on 31-Dec-2026**, written in only after this session, with the measured
+  figures. The CSV excerpt of F-05 is taken from the regenerated sample.
+
+---
+
+## Appendix - approved report texts (French, not yet in the report)
+
+Approved by the author on 31-Dec-2026, with three adjustments applied (F-01 point 2
+marked as not observed; posture dated and to be re-checked at every audit; the
+rest unchanged). They are kept here, outside the report, because the report is
+not touched before the measurements of this session.
+
+### Section 2 (méthode) - sentence to add
+
+> La posture RC4 des contrôleurs a été vérifiée le 12 décembre 2026 et déclarée
+> protégée (`-DcRc4Posture Protected`). Le domaine ne compte qu'un contrôleur, DC01,
+> au build 20348.5873 : cumulative de novembre 2026, postérieure à l'application
+> définitive de juillet 2026. Il n'a aucune valeur `DefaultDomainSupportedEncTypes`,
+> et aucun événement KDCSVC 205 depuis le dernier démarrage. Son journal Système
+> couvre ce démarrage : le plus ancien événement date du 12 novembre 2026. Une
+> posture est un état à une date : une mise à jour, un contrôleur ajouté ou une
+> valeur forcée la modifie. Elle est à revérifier à chaque audit. Limite : un seul
+> contrôleur a été mesuré ; dans un domaine qui en compte plusieurs, chacun doit
+> être vérifié, car un seul contrôleur exposé suffit.
+
+### F-05 - replaces the whole finding
+
+> ### F-05 — Comptes de service non privilégiés exposés au Kerberoasting (Moyen)
+>
+> Six comptes de service sans appartenance à un groupe d'administration portent un
+> SPN. N'importe quel utilisateur du domaine peut demander leur ticket de service et
+> tenter de casser leur mot de passe hors ligne (mécanisme décrit en F-01). Le coût
+> de l'attaque dépend du chiffrement du ticket délivré par le contrôleur. Deux
+> comptes reçoivent un ticket RC4 et sont classés Moyen. Les quatre autres reçoivent
+> un ticket AES, ou un refus, y compris face à un client qui ne demande que RC4 : ils
+> sont classés Faible.
+>
+> | SamAccountName | SPN | Attribut | Client RC4 seul (mesuré) | Sévérité |
+> |---|---|---|---|---|
+> | `svc-web` | `HTTP/intranet.lab.local` | RC4 seul (`0x04`) | ticket RC4 | Moyen |
+> | `svc-rc4aes` | `HTTP/keytab-app.lab.local` | RC4, clés de session AES (`0x24`) | ticket RC4 | Moyen |
+> | `svc-mixed` | `MSSQLSvc/app-sql01.lab.local:1433` | RC4 et AES (`0x1C`) | ticket AES256, clé de session RC4 | Faible |
+> | `svc-nocipher` | `HTTP/session-only.lab.local` | `0x20` seul | refus (traité comme attribut absent) | Faible |
+> | `svc-default` | `HTTP/legacy-app.lab.local` | non configuré | refus | Faible |
+> | `svc-modern` | `HTTP/portal.lab.local` | AES seul (`0x18`) | refus | Faible |
+>
+> *(CSV excerpt: from the regenerated sample)*
+>
+> - **`svc-web`** n'accepte que RC4 : c'est le cas le plus rapide à casser, décrit en
+>   F-01.
+> - **`svc-rc4aes`** porte la valeur `0x24`, documentée pour garder RC4 tout en
+>   utilisant des clés de session AES. Le ticket, c'est-à-dire la partie que
+>   l'attaquant casse, reste RC4 : mesuré avec un client standard comme avec un
+>   client RC4 seul. Ce compte reste kerberoastable sur un domaine entièrement à jour.
+> - **`svc-mixed`** accepte RC4 et AES : AES a été ajouté sans que RC4 soit retiré, la
+>   marque d'une migration inachevée. Un client qui ne demande que RC4 a reçu un
+>   ticket AES256, avec une clé de session RC4 : sur ce contrôleur, le chiffrement du
+>   ticket suit le compte de service, et la demande du client ne fixe que la clé de
+>   session. Le compte n'est donc pas exposé au cassage RC4 sur ce contrôleur.
+>   Retirer RC4 (`0x18`) reste nécessaire pour clore la migration, et pour ne plus
+>   dépendre du comportement de chaque contrôleur.
+> - **`svc-nocipher`** porte `0x20` seul, un bit de clé de session sans aucun
+>   chiffrement de ticket : l'attribut est mal renseigné. Le contrôleur le traite
+>   comme absent (ticket AES256 avec un client standard, refus avec un client RC4
+>   seul). À corriger en `0x18`.
+> - **`svc-default`** n'a pas l'attribut renseigné : le contrôleur applique sa valeur
+>   par défaut. Sur ce contrôleur, à jour et sans valeur forcée, c'est AES seul, et un
+>   client RC4 seul est refusé. Ce classement repose sur la posture déclarée des
+>   contrôleurs (section 2). Sur un contrôleur non à jour, ou dont la valeur par
+>   défaut a été forcée, le compte redevient exposé.
+> - **`svc-modern`** n'accepte qu'AES et refuse un client RC4 seul. Le ticket AES reste
+>   obtenable : seule la robustesse du mot de passe est en jeu.
+>
+> *(paragraph on adminCount: unchanged)*
+>
+> **Remédiation.** Points 1 et 2 inchangés. Point 3 : passer `svc-web`, `svc-rc4aes`,
+> `svc-mixed` et `svc-nocipher` à `msDS-SupportedEncryptionTypes = 0x18`, puis
+> réinitialiser le mot de passe (valeur aléatoire de 25 caractères au moins) pour
+> générer les clés AES, après avoir testé l'application.
+
+### F-01 - replaces the passage from "Cette bascule rend aussi l'attaque détectable" to "(voir section 5)."
+
+> Cette bascule rend aussi l'attaque détectable. Une fois le compte en AES seul, le
+> contrôleur refuse toute demande de ticket limitée à RC4. Quatre signaux sont
+> exploitables par le SIEM, tous observés sur le laboratoire :
+>
+> 1. **Événement 4769 en échec, code `0xE`** (`KDC_ERR_ETYPE_NOTSUPP`), dans le
+>    journal Sécurité. Il n'existe que si l'audit des échecs est activé sur la
+>    sous-catégorie « Opérations de ticket du service Kerberos ». Un contrôleur
+>    Windows Server 2022 laissé par défaut n'audite que les succès, et un refus n'y
+>    laisse aucun 4769. Recommandation : activer l'audit des échecs sur cette
+>    sous-catégorie et sur « Service d'authentification Kerberos », par la stratégie
+>    des contrôleurs de domaine.
+> 2. **Événements KDCSVC 203** (compte sans attribut) **et 208** (compte en AES seul),
+>    niveau Erreur, journal Système, source
+>    `Microsoft-Windows-Kerberos-Key-Distribution-Center`. Ils relèvent du journal
+>    Système et non de la stratégie d'audit : ils devraient donc apparaître même sans
+>    l'audit des échecs, et rester le signal disponible dans ce cas. Ce point n'a pas
+>    été observé : l'audit des échecs était activé pendant les mesures.
+> 3. **Événement 4769 réussi dont le champ `ClientAdvertizedEncryptionTypes` ne
+>    contient que des types RC4.** Il signale une demande qui cherche à forcer RC4,
+>    même quand le contrôleur répond par un ticket AES (cas de `svc-mixed`, F-05).
+>    Une alerte sur le seul type de chiffrement du ticket (`0x17`) ne le voit pas.
+>    Une application ancienne réellement limitée à RC4 produit le même signal : la
+>    première occurrence se qualifie, puis l'application s'exclut nommément.
+> 4. **Événement KDCSVC 205, niveau Avertissement, sur tout contrôleur.** Il signale
+>    qu'une valeur `DefaultDomainSupportedEncTypes` autorisant autre chose qu'AES a
+>    été forcée, ce qui rouvre RC4 pour tous les comptes sans attribut. Il est à
+>    investiguer systématiquement, avec une gravité qui dépend de la valeur forcée.
+>    Mesuré avec `0x1C` : les refus sont levés et la clé de session repasse en RC4,
+>    mais le ticket reste AES pour un compte doté de clés AES. Une valeur sans AES
+>    n'a pas été testée et doit être traitée comme critique.
+>
+> L'alerte sur un ticket délivré en `0x17` garde un rôle de garde-fou après la
+> bascule, contre un retour de RC4 dans l'attribut. Avant la bascule, elle se
+> déclencherait sur chaque accès légitime. Ces signaux ne détectent que les
+> tentatives de forcer RC4. Un attaquant qui demande un ticket avec la liste de
+> chiffrement standard reçoit un ticket AES, sans aucune trace d'échec. Contre ce cas,
+> seule la robustesse du mot de passe protège : d'où la réinitialisation avec une
+> valeur aléatoire longue.
+
+### Section 5 - replaces the paragraph "L'exposition RC4 de `svc-mixed` et `svc-default` n'est que partiellement mesurée"
+
+> **L'exposition RC4 des comptes de service est mesurée sur un seul contrôleur.** Des
+> tickets ont été demandés pour les sept comptes depuis un serveur membre, d'abord
+> avec un client Windows standard, puis avec un client restreint à RC4 par la
+> stratégie locale. Les résultats ont été recoupés avec les événements 4769 et
+> KDCSVC du contrôleur. Le contrôleur est au niveau de la cumulative de novembre
+> 2026 (20348.5873), le client à celui de décembre 2026 (20348.6019). Les classements
+> en Faible de `svc-default`, `svc-mixed` et `svc-nocipher` reposent sur ce
+> comportement et sur la posture déclarée (section 2) : sur un contrôleur non à jour
+> ou forcé, ils redeviennent exposés. Une valeur `DefaultDomainSupportedEncTypes`
+> sans AES n'a pas été testée, car elle s'appliquerait aussi au compte `krbtgt`.
+>
+> **Un compte `RC4+AES` sans clés AES reste exposé.** Un compte dont le mot de passe
+> précède le passage du domaine au niveau fonctionnel Windows Server 2008 n'a pas de
+> clé AES : le contrôleur ne peut lui délivrer qu'un ticket RC4, malgré son
+> attribut. Ces clés ne sont pas lisibles par LDAP, si bien qu'un tel compte apparaît
+> classé Faible. L'âge du mot de passe, exporté par l'outillage, est le seul indice :
+> tout compte de service dont le mot de passe précède cette date est à réinitialiser.
+>
+> **Observation d'hygiène.** Le compte de DC01 porte
+> `msDS-SupportedEncryptionTypes = 0x1F`, qui inclut DES. C'est sans effet sur le
+> Kerberoasting, puisque le mot de passe machine est aléatoire. La valeur est à
+> revoir dans le cadre du retrait de RC4 et de DES, après vérification des
+> dépendances.
