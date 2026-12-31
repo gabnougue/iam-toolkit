@@ -650,9 +650,16 @@ Then, on the member server: `secpol.msc` → *Local Policies → Security Option
 **Network security: Configure encryption types allowed for Kerberos** → tick
 **RC4_HMAC_MD5 only** → OK → restart the server.
 
-After the restart, record the same three values again. The registry path above comes
-from a Microsoft engineer's reply on Tech Community, not from a Microsoft
-documentation page: the value read after the change is what confirms it.
+After the restart, record the same three values again. The registry path above is
+**measured** (lab.local, 29-Dec-2026): after the change, the value
+`SupportedEncryptionTypes = 4` is read under that key, and the only difference
+between the two `secedit` exports is
+`MACHINE\Software\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters\SupportedEncryptionTypes=4,4`.
+The computer object's `msDS-SupportedEncryptionTypes` went from 28 to 4.
+
+After the restoration of 13d (measured 31-Dec-2026), the value is gone but the
+`Kerberos\Parameters` key stays, empty, where it was absent before: no effect,
+expected residue.
 
 ### 13d — Restore the client
 
