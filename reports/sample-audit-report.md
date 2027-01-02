@@ -560,7 +560,7 @@ réel. Le raisonnement des findings porte sur le drapeau
 .\scripts\powershell\Get-KerberoastableAccounts.ps1 -DcRc4Posture Protected -OutputPath .\outputs\sample-results\kerberoastable-accounts.csv
 .\scripts\powershell\Get-DangerousAdPermissions.ps1 -OutputPath .\outputs\sample-results\dangerous-ad-permissions.csv
 # 2 janvier 2027 : recalculé sur les quatre rapports de comptes (ni les permissions, ni l'annuaire)
-.\scripts\powershell\Get-CorrelatedRisks.ps1 -TotalEnabledAccounts 36 -OutputPath .\outputs\sample-results\correlated-risks.csv
+.\scripts\powershell\Get-CorrelatedRisks.ps1 -InactiveCsv .\outputs\sample-results\inactive-users.csv -PrivilegedCsv .\outputs\sample-results\privileged-users.csv -PneCsv .\outputs\sample-results\password-never-expires.csv -KerberoastableCsv .\outputs\sample-results\kerberoastable-accounts.csv -TotalEnabledAccounts 36 -OutputPath .\outputs\sample-results\correlated-risks.csv
 ```
 
 ## Annexe B — Données brutes

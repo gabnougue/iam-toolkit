@@ -23,7 +23,13 @@ the three other files date from 2026-11-29.
 | `password-never-expires.csv` | `Get-PasswordNeverExpires.ps1` | 9 |
 | `kerberoastable-accounts.csv` | `Get-KerberoastableAccounts.ps1 -DcRc4Posture Protected` | 7 |
 | `dangerous-ad-permissions.csv` | `Get-DangerousAdPermissions.ps1` | 14 |
-| `correlated-risks.csv` | `Get-CorrelatedRisks.ps1 -TotalEnabledAccounts 36` (reads the first four files) | 19 |
+| `correlated-risks.csv` | `Get-CorrelatedRisks.ps1` on the first four files, `-TotalEnabledAccounts 36` (full command below) | 19 |
+
+From the root of the clone:
+
+```powershell
+.\scripts\powershell\Get-CorrelatedRisks.ps1 -InactiveCsv .\outputs\sample-results\inactive-users.csv -PrivilegedCsv .\outputs\sample-results\privileged-users.csv -PneCsv .\outputs\sample-results\password-never-expires.csv -KerberoastableCsv .\outputs\sample-results\kerberoastable-accounts.csv -TotalEnabledAccounts 36 -OutputPath .\outputs\sample-results\correlated-risks.csv
+```
 
 `privileged-users.csv` and `correlated-risks.csv` were regenerated on 2026-11-29 and
 are identical to the 2026-11-28 run. That is a result in itself: the extended seed
