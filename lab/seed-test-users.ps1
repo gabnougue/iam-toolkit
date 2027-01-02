@@ -4,12 +4,12 @@
     groups, and OUs that exercise every detection vector of the IAM Toolkit scripts.
 
 .DESCRIPTION
-    Creates ~38 users distributed across realistic OUs (IT, HR, Finance, Management, Service
+    Creates ~40 users distributed across realistic OUs (IT, HR, Finance, Management, Service
     Accounts, Disabled Users) with deliberate IAM misconfigurations clustered to mirror
     patterns seen in production audits: stale privileged accounts, legacy service accounts
     with DA + PNE, never-logged-in provisioning leftovers, empty/orphan groups, a
     too-young account that demonstrates the `Get-InactiveUsers.ps1` exclusion filter,
-    five service accounts carrying an SPN - one per branch of the encryption-type
+    seven service accounts carrying an SPN - one per branch of the encryption-type
     decoding and severity grading in `Get-KerberoastableAccounts.ps1` - and three
     accounts holding Domain Admin-equivalent directory permissions without any group
     membership, for `Get-DangerousAdPermissions.ps1`.
@@ -65,7 +65,7 @@
       Empty/orphan groups                        : 2  (spec: 2+)
       Nested group memberships (privilege)       : 2 chains
       Must-change-at-next-logon                  : 1  (edge-case finding)
-      User accounts with an SPN (kerberoastable) : 5  (one per decoding branch)
+      User accounts with an SPN (kerberoastable) : 7  (one per decoding branch)
 
     Cross-vector findings (the gold for lab demos):
       svc-legacy        : DA + PNE + never authenticated since creation - nobody
@@ -100,19 +100,33 @@
 
     Kerberoastable service accounts (Get-KerberoastableAccounts.ps1 fixtures):
       One account per branch of the encryption-type decoding and severity grading.
-      Expected output of the audit script after SDProp has propagated (5 rows):
+      Expected output of the audit script after SDProp has propagated (7 rows,
+      default -DcRc4Posture Unknown):
 
-        Account      Groups          msDS-SupportedEncryptionTypes   Expected
-        -----------  --------------  ------------------------------  ------------------
-        svc-backup   Domain Admins   0x04 (RC4 only)                 Critical / RC4
-        svc-web      none            0x04 (RC4 only)                 Medium   / RC4
-        svc-mixed    none            0x1C (RC4 + AES128 + AES256)    Medium   / RC4+AES
-        svc-default  none            attribute absent                Medium   / NotConfigured
-        svc-modern   none            0x18 (AES128 + AES256)          Low      / AES
+        Account       Groups         msDS-SupportedEncryptionTypes  Expected
+        ------------  -------------  -----------------------------  -----------------------
+        svc-backup    Domain Admins  0x04 (RC4 only)                Critical / RC4
+        svc-web       none           0x04 (RC4 only)                Medium   / RC4
+        svc-mixed     none           0x1C (RC4 + AES128 + AES256)   Medium   / RC4+AES
+        svc-rc4aes    none           0x24 (RC4 + AES session key)   Medium   / RC4
+        svc-nocipher  none           0x20 (AES session key alone)   Medium   / NoTicketCipher
+        svc-default   none           attribute absent               Medium   / NotConfigured
+        svc-modern    none           0x18 (AES128 + AES256)         Low      / AES
 
-      svc-mixed is the fixture for point 5 of the audit script's Validation status
-      (does a 0x1C account still yield an RC4 ticket?). svc-backup only reads
-      Critical once SDProp has set adminCount = 1 (lab-setup.md, Step 10).
+      With -DcRc4Posture Protected, svc-default, svc-mixed and svc-nocipher move to
+      Low (NotExposed, DcPosture:Protected); the four other rows are graded from
+      their attribute. Measured on lab.local, 2-Jan-2027 (three postures, 21 rows
+      as expected).
+
+      svc-mixed is the fixture for point 5b of the audit script's Validation status.
+      Measured 29-Dec-2026: a client that advertises RC4 only gets an AES256 ticket
+      (RC4 session key) for this 0x1C account. svc-rc4aes carries the value
+      KB5073381 suggests for a keytab that only holds RC4 keys (0x24): RC4 ticket
+      (measured), AES session key with a standard client. svc-nocipher carries a
+      non-zero value with no ticket cipher bit, not documented by Microsoft:
+      measured as handled like an absent attribute (KDCSVC 203 for an RC4-only
+      client, AES256 ticket for a standard one). svc-backup only reads Critical once SDProp
+      has set adminCount = 1 (lab-setup.md, Step 10).
 
       How the SPN is set: by writing the servicePrincipalName attribute directly
       (Set-ADUser -Replace), not with setspn.exe. Same LDAP write path as every
@@ -256,6 +270,9 @@ $ENCTYPE_AES256    = 0x10
 $ENCTYPES_RC4_ONLY = $ENCTYPE_RC4_HMAC                                  # 0x04
 $ENCTYPES_AES_ONLY = $ENCTYPE_AES128 -bor $ENCTYPE_AES256               # 0x18
 $ENCTYPES_RC4_AES  = $ENCTYPE_RC4_HMAC -bor $ENCTYPES_AES_ONLY          # 0x1C
+$ENCTYPE_AES_SK    = 0x20                                               # AES256-CTS-HMAC-SHA1-96-SK, session key only
+$ENCTYPES_RC4_AESSK = $ENCTYPE_RC4_HMAC -bor $ENCTYPE_AES_SK            # 0x24
+$ENCTYPES_SK_ONLY  = $ENCTYPE_AES_SK                                    # 0x20, no ticket cipher
 $ENCTYPES_ATTR     = 'msDS-SupportedEncryptionTypes'
 
 # Extended-right GUIDs used by the ACL fixtures. Fixed by the AD schema, identical
@@ -592,7 +609,7 @@ function New-LabGroup {
 $ouNames = 'IT', 'HR', 'Finance', 'Management', 'Service Accounts', 'Disabled Users'
 foreach ($ou in $ouNames) { [void] (New-LabOU -Name $ou -ParentDN $DomainDN) }
 
-# Users (38 total) - clustered to produce realistic cross-vector findings.
+# Users (40 total) - clustered to produce realistic cross-vector findings.
 # NOTE: PasswordAgeDays was removed after the 26-Aug-2026 lab run - pwdLastSet only
 # accepts 0 / -1 via LDAP. InactiveDays / NeverLoggedIn remain as semantic markers.
 $users = @(
@@ -628,7 +645,7 @@ $users = @(
     @{ Sam='ccfo';            Name='Catherine CFO';      OU='Management'; Description="$marker CFO with PNE + intent inactive 100d";                    PNE=$true; InactiveDays=100 }
     @{ Sam='dvp';             Name='David VP';           OU='Management'; Description="$marker Normal VP" }
 
-    # Service Accounts (11) - the high-value findings
+    # Service Accounts (13) - the high-value findings
     @{ Sam='svc-backup';      Name='svc-backup';         OU='Service Accounts'; Description="$marker Legacy service account: DA + PNE + SPN in RC4 (Kerberoasting worst case)"; AddToGroups=@('Domain Admins');      PNE=$true; ServicePrincipalNames=@('MSSQLSvc/bkp-sql01.lab.local:1433'); SupportedEncryptionTypes=$ENCTYPES_RC4_ONLY }
     @{ Sam='svc-sql';         Name='svc-sql';            OU='Service Accounts'; Description="$marker BackupOp + PNE";                                          AddToGroups=@('Backup Operators');   PNE=$true }
     @{ Sam='svc-print';       Name='svc-print';          OU='Service Accounts'; Description="$marker Service account never logged in (dead service?)";          NeverLoggedIn=$true }
@@ -640,6 +657,10 @@ $users = @(
     @{ Sam='svc-modern';      Name='svc-modern';         OU='Service Accounts'; Description="$marker SPN, AES only, unprivileged (expected Low / AES)";               ServicePrincipalNames=@('HTTP/portal.lab.local');            SupportedEncryptionTypes=$ENCTYPES_AES_ONLY }
     @{ Sam='svc-mixed';       Name='svc-mixed';          OU='Service Accounts'; Description="$marker SPN, RC4 + AES (0x1C), unprivileged (expected Medium / RC4+AES)"; ServicePrincipalNames=@('MSSQLSvc/app-sql01.lab.local:1433'); SupportedEncryptionTypes=$ENCTYPES_RC4_AES }
     @{ Sam='svc-default';     Name='svc-default';        OU='Service Accounts'; Description="$marker SPN, enc. types attribute absent (expected Medium / NotConfigured)"; ServicePrincipalNames=@('HTTP/legacy-app.lab.local');       SupportedEncryptionTypes=$null }
+    # The two fixtures below: first written on lab.local 12-Dec-2026 (run 1: 2
+    # created, KerberosConfigUpdated 2; run 2: 0 / 0); unchanged on 2-Jan-2027.
+    @{ Sam='svc-rc4aes';      Name='svc-rc4aes';         OU='Service Accounts'; Description="$marker SPN, RC4 + AES session key (0x24), unprivileged (expected Medium / RC4)"; ServicePrincipalNames=@('HTTP/keytab-app.lab.local');    SupportedEncryptionTypes=$ENCTYPES_RC4_AESSK }
+    @{ Sam='svc-nocipher';    Name='svc-nocipher';       OU='Service Accounts'; Description="$marker SPN, 0x20 alone - no ticket cipher bit, unprivileged (expected Medium / NoTicketCipher)"; ServicePrincipalNames=@('HTTP/session-only.lab.local'); SupportedEncryptionTypes=$ENCTYPES_SK_ONLY }
 
     # Dangerous ACL fixtures - no group membership (see .NOTES)
     @{ Sam='svc-sync';        Name='svc-sync';           OU='Service Accounts'; Description="$marker Former sync tool: both replication rights on the domain root never removed (expected Critical / DCSync)" }

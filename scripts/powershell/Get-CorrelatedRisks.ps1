@@ -88,11 +88,16 @@
                         warning: it was audited as sensitive, so None would be wrong.
                         The group is identified by its GroupSid (see "Group
                         identification" below), not by its name.
-      Kerberoast        RC4Exposed (EncryptionType RC4, RC4+AES, DES..., or
-                        NotConfigured), AESOnly (AES), None (not in the CSV), or
-                        Unknown. An unrecognised EncryptionType is graded RC4Exposed,
-                        with a warning - the same conservative call as the detection
-                        script.
+      Kerberoast        RC4Exposed or AESOnly, read from the Rc4Exposure column
+                        (Exposed / NotExposed), the conclusion of
+                        Get-KerberoastableAccounts.ps1 - it already weighs the DC
+                        RC4 posture for accounts without the attribute. None (not
+                        in the CSV), or Unknown (CSV missing). AESOnly means "not
+                        RC4-exposed": an account without the attribute on DCs
+                        declared protected reads AESOnly too.
+                        Fallback on EncryptionType (see "Kerberoast signal" below)
+                        when the column is missing or a cell is empty or
+                        unrecognised.
       PasswordNeverExpires  True / False / Unknown.
       Inactive          True / False / Unknown.
       AdminCountOrphan  True when AdminCount = 1 in any input CSV but the account is
@@ -166,6 +171,22 @@
       missing: classification by name, unreliable on non-English domains" - on
       such a domain every group would fall to the unknown-group default (Operator).
       A row whose GroupSid is empty is classified by name as well, with a warning.
+
+    Kerberoast signal - Rc4Exposure first, EncryptionType as a fallback:
+      Rc4Exposure = Exposed -> RC4Exposed, NotExposed -> AESOnly.
+      A CSV without the Rc4Exposure column (Get-KerberoastableAccounts.ps1 of
+      v1.5.0 and earlier) is graded from EncryptionType, with the warning
+      "Rc4Exposure column missing: graded from EncryptionType (NotConfigured
+      treated as RC4-exposed whatever the DCs)": AES -> AESOnly; RC4, RC4+AES,
+      DES..., NoTicketCipher, NotConfigured -> RC4Exposed; anything else ->
+      RC4Exposed with a warning. A row whose Rc4Exposure is empty or
+      unrecognised falls back on its EncryptionType the same way, with a
+      warning naming the account.
+      Measured on lab.local (Windows PowerShell 5.1): Rc4Exposure read from the
+      reports of the three postures, 12/14-Dec-2026 and 2-Jan-2027 - kerb-unknown
+      19 rows (4 Critical / 0 / 6 Medium / 6 Low / 3 Info), kerb-protected 19 rows
+      (4 / 0 / 3 / 9 / 3: svc-default, svc-mixed and svc-nocipher R7 AESOnly);
+      the 29-Nov sample without the column: 17 rows, the warning above once.
 
     Missing file versus zero findings:
       The four detection scripts always write their CSV; with no finding it holds
@@ -510,6 +531,13 @@ if ($present['privileged-users'] -and @($inputs['privileged-users'].Rows).Count 
     Write-Warning 'privileged-users: GroupSid column missing: classification by name, unreliable on non-English domains.'
 }
 
+# Rc4Exposure is absent from kerberoastable-accounts.csv written by
+# Get-KerberoastableAccounts.ps1 v1.5.0 and earlier: fall back on EncryptionType.
+$kerbHasRc4Exposure = @($inputs['kerberoastable-accounts'].Columns) -contains 'Rc4Exposure'
+if ($present['kerberoastable-accounts'] -and @($inputs['kerberoastable-accounts'].Rows).Count -gt 0 -and -not $kerbHasRc4Exposure) {
+    Write-Warning 'kerberoastable-accounts: Rc4Exposure column missing: graded from EncryptionType (NotConfigured treated as RC4-exposed whatever the DCs).'
+}
+
 foreach ($label in $inputs.Keys) {
     foreach ($row in $inputs[$label].Rows) {
         $rec = Get-AccountRecord -Accounts $accounts -Sam $row.SamAccountName.Trim()
@@ -540,16 +568,27 @@ foreach ($label in $inputs.Keys) {
                 if ($PRIVILEGE_RANK[$tier] -gt $PRIVILEGE_RANK[$rec.Tier]) { $rec.Tier = $tier }
             }
             'kerberoastable-accounts' {
-                $enc = ([string]$row.EncryptionType).Trim()
-                if ($enc -eq 'AES') {
-                    $k = 'AESOnly'
+                $k = $null
+                if ($kerbHasRc4Exposure) {
+                    $exposure = ([string]$row.Rc4Exposure).Trim()
+                    if ($exposure -eq 'Exposed')        { $k = 'RC4Exposed' }
+                    elseif ($exposure -eq 'NotExposed') { $k = 'AESOnly' }
+                    else {
+                        Write-Warning ("kerberoastable-accounts: Rc4Exposure '{0}' on '{1}' not recognised - graded from EncryptionType." -f $exposure, $row.SamAccountName)
+                    }
                 }
-                elseif ($enc -eq 'RC4' -or $enc -eq 'RC4+AES' -or $enc -eq 'NotConfigured' -or $enc -like 'DES*') {
-                    $k = 'RC4Exposed'
-                }
-                else {
-                    Write-Warning ("kerberoastable-accounts: unrecognised EncryptionType '{0}' on '{1}' - graded RC4Exposed." -f $enc, $row.SamAccountName)
-                    $k = 'RC4Exposed'
+                if ($null -eq $k) {
+                    $enc = ([string]$row.EncryptionType).Trim()
+                    if ($enc -eq 'AES') {
+                        $k = 'AESOnly'
+                    }
+                    elseif ($enc -eq 'RC4' -or $enc -eq 'RC4+AES' -or $enc -eq 'NotConfigured' -or $enc -eq 'NoTicketCipher' -or $enc -like 'DES*') {
+                        $k = 'RC4Exposed'
+                    }
+                    else {
+                        Write-Warning ("kerberoastable-accounts: unrecognised EncryptionType '{0}' on '{1}' - graded RC4Exposed." -f $enc, $row.SamAccountName)
+                        $k = 'RC4Exposed'
+                    }
                 }
                 # Several rows for one account: the weakest configuration wins.
                 if ($rec.Kerberoast -ne 'RC4Exposed') { $rec.Kerberoast = $k }

@@ -19,12 +19,14 @@ experience required.
 - DNS hosted on the DC itself
 - Root OU structure created (`IT`, `HR`, `Finance`, `Management`, `Service Accounts`,
   `Disabled Users`)
-- ~38 seeded users with intentional IAM misconfigurations, including 5 service
+- ~40 seeded users with intentional IAM misconfigurations, including 7 service
   accounts with an SPN for the Kerberoasting audit and 3 accounts holding Domain
   Admin-equivalent directory permissions without any group membership
 - 5 custom groups, including 2 empty/orphan groups
 - Cross-references to existing built-in groups (`Domain Admins`, `Backup Operators`,
   `Account Operators`)
+- Optionally (Step 13), a member server joined to `lab.local`, used as a Kerberos
+  client restricted to RC4 to measure what the DC issues to an RC4-only client
 
 ---
 
@@ -474,14 +476,27 @@ mkdir C:\iam-toolkit\outputs -Force
 .\scripts\powershell\Get-KerberoastableAccounts.ps1 -OutputPath .\outputs\kerberoastable.csv
 .\scripts\powershell\Get-DangerousAdPermissions.ps1   -OutputPath .\outputs\dangerous-acl.csv
 
-# Sanity checks - measured on the rebuilt lab, 29 November 2026, with the extended
-# seed (38 seeded users, 35 of them enabled).
-(Import-Csv .\outputs\inactive.csv).Count         # expect 35 — every enabled seeded account. See NOTE below.
+# Sanity checks - seed of December 2026 (40 seeded users, 37 of them enabled).
+# Measured on the rebuilt lab: inactive, privileged, pne and kerberoastable on
+# 12 December 2026 and 2 January 2027; dangerous-acl on 29 November 2026.
+(Import-Csv .\outputs\inactive.csv).Count         # expect 37 — every enabled seeded account. See NOTE below.
 (Import-Csv .\outputs\privileged.csv).Count       # expect 16
 (Import-Csv .\outputs\pne.csv).Count              # expect 9
-(Import-Csv .\outputs\kerberoastable.csv).Count   # expect 5 - svc-backup Critical once SDProp has run (Step 10)
+(Import-Csv .\outputs\kerberoastable.csv).Count   # expect 7 (measured 12-Dec-2026 and 2-Jan-2027) - svc-backup Critical once SDProp has run (Step 10)
 (Import-Csv .\outputs\dangerous-acl.csv).Count    # expect 14 - 13 Critical, 1 Medium, once SDProp has run (Step 10)
 ```
+
+The seed of December 2026 adds two Kerberoasting fixtures, `svc-rc4aes` (0x24) and
+`svc-nocipher` (0x20 alone), for the RC4 measurements of Step 13. Measured on
+12 December 2026 and 2 January 2027: `inactive.csv` 37 rows (40 seeded users, 37
+enabled, plus `labadmin`: 38 enabled accounts), `privileged.csv` 16, `pne.csv` 9,
+`kerberoastable.csv` 7 - the values of the block above. `Get-CorrelatedRisks.ps1`
+with `-TotalEnabledAccounts 38`: 19 rows under the default posture (4 Critical,
+0 High, 6 Medium, 6 Low, 3 Info - the two new accounts read Medium R6), 19 rows with
+the Kerberoastable report of
+`-DcRc4Posture Protected` (4 / 0 / 3 / 9 / 3 - `svc-default`, `svc-mixed` and
+`svc-nocipher` read Low R7). On 29 November 2026, with the seed of that date (38
+users, 35 enabled), `inactive.csv` read 35 and `kerberoastable.csv` 5.
 
 Compared with the 27 November 2026 run (35-user seed), `inactive.csv` gains
 `svc-sync`, `svc-dirsync` and `hd-legacy`: 35 rows instead of 32. The privileged,
@@ -504,7 +519,7 @@ once the seeded accounts are 90 days old (around 25 February 2027 for a lab seed
 `-IncludeNewlyCreated -SearchBase "OU=Disabled Users,DC=lab,DC=local"`: the three
 accounts of that OU are disabled, and the lab has no managed service account.
 
-**NOTE on `inactive.csv = 35`.** Because `lastLogonTimestamp` cannot be backdated via
+**NOTE on `inactive.csv = 37`.** Because `lastLogonTimestamp` cannot be backdated via
 LDAP (it is owned by the SAM) and every seeded account has `whenCreated = today`, the
 inactivity column matches the entire enabled surface in the lab. This is a symptom of
 a non-discriminating criterion, not of a dormant estate — see the calibration note in
@@ -566,6 +581,179 @@ accented `sAMAccountName` had been accepted, leaving the group half-renamed. `-R
 restored that state. The script now reads `systemFlags` and says so (`CN locked by
 systemFlags: sAMAccountName only`). On a real French DC the CN of the builtin groups
 is localised at promotion; the lab does not reproduce that.
+
+---
+
+## Step 13 — (Optional) Member server and RC4-only client
+
+Used for point 5b of `Get-KerberoastableAccounts.ps1`: what does the DC issue, or
+refuse, when a client advertises RC4 only? A standard client always asks for AES
+first, so the DC alone cannot answer it (27 November 2026: every account readable in
+AES came back in AES). The measurement itself - accounts, expected tickets, 4769 and
+KDCSVC events - is in [sessions/2026-12-rc4-5b.md](sessions/2026-12-rc4-5b.md).
+Everything in this step is **VERIFY-ON-FIRST-RUN**: written before the first run.
+
+Why a member server and not the DC: the RC4 restriction is a machine-wide client
+policy. On the DC it would also apply to the DC's own computer account and to every
+ticket the DC requests for itself. A disposable member server keeps the restriction
+away from the KDC under test.
+
+### 13a — Create the VM (Azure for Students)
+
+Same constraints as the DC (see *Azure for Students subscriptions* above):
+
+| Setting | Value |
+|---|---|
+| Virtual machine name | `SRV01` - Azure gives this name to Windows at creation, so no rename is needed (same convention as `DC01`) |
+| Image | *Windows Server 2022 Datacenter*, publisher **MicrosoftWindowsServer** (same as the DC) |
+| Size | `Standard_B2s_v2` (or `Standard_B2as_v2`) |
+| Region | The DC's region (`spaincentral` for the current lab) |
+| Availability options | **No infrastructure redundancy required** |
+| Virtual network / subnet | **The DC's VNet and subnet** - not a new VNet |
+| Local admin username | Not `labadmin`, to tell local from domain logons apart - e.g. `srvadmin` |
+| Public inbound ports | RDP (3389), source restricted to your workstation |
+
+Before creating it, check the regional vCPU quota (*Subscriptions → Usage + quotas*):
+the two VMs need 4 vCPU of the B-series family. **Keep the local admin credentials
+at hand**: they are the way back in if domain logons fail once the client is
+restricted to RC4.
+
+### 13b — DNS and domain join
+
+The VNet DNS already points at the DC (Azure post-deploy step 2): the new VM inherits
+it through DHCP. Do not set DNS or a static IP inside Windows. Fix the private IP in
+the portal (*Network interface → IP configurations → Static*), as for the DC.
+
+From the member server, as the local admin:
+
+```powershell
+Resolve-DnsName lab.local                   # must return the DC's private IP
+Test-NetConnection -ComputerName 'PASTE-DC-PRIVATE-IP' -Port 88   # Kerberos reachable: TcpTestSucceeded True
+Add-Computer -DomainName lab.local -Credential LAB\labadmin -Restart
+```
+
+Then log on as `LAB\labadmin`. The ticket requests themselves are made by an
+unprivileged domain account, `kerb-tester`, created for the session and disabled at
+its end (runbook, step 2b), through `runas`. The account does not change which
+encryption types the client advertises - that is a machine setting - but it keeps
+the measurement close to what an ordinary user can do.
+
+### 13c — Restrict the client to RC4 only
+
+No snapshot: if the restoration of 13d does not bring the server back to the
+state recorded here, the server is deleted (13e).
+
+**Record the state before** (the full commands are in the session runbook, step 3):
+
+- on the member server: the value `SupportedEncryptionTypes` under
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters`
+  (expected absent) and a full export of the local security policy
+  (`secedit /export /cfg C:\lab-rc4\secpol-before.inf`);
+- on the DC: `msDS-SupportedEncryptionTypes` of the `SRV01` computer object.
+  A Windows machine writes this attribute on its own computer object from its
+  client policy, so the restriction is expected to change it.
+
+Then, on the member server: `secpol.msc` → *Local Policies → Security Options* →
+**Network security: Configure encryption types allowed for Kerberos** → tick
+**RC4_HMAC_MD5 only** → OK → restart the server.
+
+After the restart, record the same three values again. The registry path above is
+**measured** (lab.local, 29-Dec-2026): after the change, the value
+`SupportedEncryptionTypes = 4` is read under that key, and the only difference
+between the two `secedit` exports is
+`MACHINE\Software\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters\SupportedEncryptionTypes=4,4`.
+The computer object's `msDS-SupportedEncryptionTypes` went from 28 to 4.
+
+After the restoration of 13d (measured 31-Dec-2026), the value is gone but the
+`Kerberos\Parameters` key stays, empty, where it was absent before: no effect,
+expected residue.
+
+### 13d — Restore the client
+
+Run it once the measurements are done (runbook step 4), **after** the optional
+DC-side demonstration (runbook step 5), which needs the restricted client.
+
+1. Re-import the policy exported before the change, overwriting the local security
+   database (it then no longer holds the Kerberos setting):
+
+   ```powershell
+   secedit /configure /db C:\Windows\security\database\secedit.sdb /cfg C:\lab-rc4\secpol-before.inf /overwrite /areas SECURITYPOLICY /quiet
+   ```
+
+2. Remove the registry value if it is still there (a policy removed from the
+   database is not removed from the registry - "tattooing"):
+
+   ```powershell
+   Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Kerberos\Parameters' -Name SupportedEncryptionTypes -ErrorAction SilentlyContinue
+   ```
+
+3. Restart, then check the three values against the "before" state: the exported
+   policy, a standard ticket round identical to the one taken before the
+   restriction, and `msDS-SupportedEncryptionTypes` of `SRV01`.
+
+**If any of the three differs, or a step above fails, the server is deleted (13e),
+not repaired.** It is disposable by design; a lab client in an unexplained state
+would contaminate every later measurement.
+
+### 13e — Delete the member server
+
+In this order: Azure resources first (a running, still-joined server would
+re-register its DNS record), then the directory. Record what is deleted.
+
+**Azure** - from Cloud Shell (Bash). List first, check the names, then delete:
+
+```bash
+RG='PASTE-RESOURCE-GROUP'
+VM='SRV01'                  # the VM name given at 13a
+az resource list -g "$RG" --query "[].{name:name, type:type}" -o table
+OSDISK=$(az vm show -g "$RG" -n "$VM" --query storageProfile.osDisk.managedDisk.id -o tsv)
+NICS=$(az vm show -g "$RG" -n "$VM" --query "networkProfile.networkInterfaces[].id" -o tsv)
+PIPS=""; NSGS=""
+for nic in $NICS; do
+  PIPS="$PIPS $(az network nic show --ids "$nic" --query "ipConfigurations[].publicIPAddress.id" -o tsv)"
+  NSGS="$NSGS $(az network nic show --ids "$nic" --query "networkSecurityGroup.id" -o tsv)"
+done
+echo "OS disk:    $OSDISK"; echo "NICs:       $NICS"; echo "Public IPs: $PIPS"; echo "NSGs:       $NSGS"
+```
+
+Every ID printed must carry the member server's name. **The NSG is deleted only if
+it belongs to the member server alone** (the portal's default is `<vm>-nsg`); never
+delete an NSG, VNet or subnet shared with the DC.
+
+```bash
+az vm delete -g "$RG" -n "$VM" --yes
+az disk delete --ids "$OSDISK" --yes
+for nic in $NICS; do az network nic delete --ids "$nic"; done
+for pip in $PIPS; do az network public-ip delete --ids "$pip"; done
+# Only after checking its name above:
+# az network nsg delete --ids 'PASTE-MEMBER-SERVER-NSG-ID'
+az resource list -g "$RG" --query "[].{name:name, type:type}" -o table
+```
+
+Expected after: no resource carrying the member server's name; the DC, its disk,
+NIC, public IP, NSG and the VNet unchanged.
+
+**Directory and DNS** - on the DC, as `LAB\labadmin`, elevated:
+
+```powershell
+$SrvName = 'SRV01'
+'--- before'
+Get-ADComputer -Identity $SrvName | Select-Object Name, DistinguishedName | Format-List
+Get-DnsServerResourceRecord -ZoneName 'lab.local' -Name $SrvName -ErrorAction SilentlyContinue | Format-Table -AutoSize
+Get-ADComputer -Identity $SrvName | Remove-ADObject -Recursive -Confirm:$false
+Get-DnsServerResourceRecord -ZoneName 'lab.local' -Name $SrvName -ErrorAction SilentlyContinue |
+    Remove-DnsServerResourceRecord -ZoneName 'lab.local' -Force
+'--- after'
+'Computer objects: {0}' -f @(Get-ADComputer -Filter "Name -eq '$SrvName'").Count
+'DNS records: {0}' -f @(Get-DnsServerResourceRecord -ZoneName 'lab.local' -Name $SrvName -ErrorAction SilentlyContinue).Count
+```
+
+Expected after: `Computer objects: 0`, `DNS records: 0`. `-Recursive` removes the
+leaf objects a computer account can carry (BitLocker or similar children): a plain
+`Remove-ADComputer` refuses a non-leaf object.
+
+**Deallocate every VM still present at the end of the session**: auto-shutdown is
+not available on Azure for Students.
 
 ---
 
@@ -659,7 +847,10 @@ scripts. The following are out of scope for Phase 1 and would be added if/when t
 toolkit covers the corresponding detection:
 
 - Additional domain controllers (would let you exercise `-AccurateMode` on
-  `Get-InactiveUsers.ps1`)
+  `Get-InactiveUsers.ps1`, and a DC with a different RC4 posture for
+  `Get-KerberoastableAccounts.ps1 -DcRc4Posture`)
+- Read-only domain controllers (the RODC clause of the DC listing in
+  `Get-KerberoastableAccounts.ps1` and the `krbtgt_<n>` exclusion)
 - Domain trusts and Foreign Security Principals (would exercise the FSP handling in
   `Get-PrivilegedUsers.ps1`)
 - Group Managed Service Accounts (requires `Add-KdsRootKey` and a second waiting

@@ -12,17 +12,24 @@ misconfigurations and the threat model behind each one.
 Generated on 2026-11-29 against a single-DC Windows Server 2022 forest, domain
 functional level 2016 (the lab rebuilt on Azure for Students from
 [`lab/lab-setup.md`](../../lab/lab-setup.md)), after the seed's ACL extension and
-a forced SDProp run. `privileged-users.csv` was regenerated on 2026-12-03 (see
-below); the five other files date from 2026-11-29.
+a forced SDProp run. `privileged-users.csv` was regenerated on 2026-12-03,
+`kerberoastable-accounts.csv` and `correlated-risks.csv` on 2027-01-02 (see below);
+the three other files date from 2026-11-29.
 
 | File | Script | Rows |
 |---|---|---|
 | `inactive-users.csv` | `Get-InactiveUsers.ps1 -IncludeNewlyCreated` | 35 |
 | `privileged-users.csv` | `Get-PrivilegedUsers.ps1` | 16 |
 | `password-never-expires.csv` | `Get-PasswordNeverExpires.ps1` | 9 |
-| `kerberoastable-accounts.csv` | `Get-KerberoastableAccounts.ps1` | 5 |
+| `kerberoastable-accounts.csv` | `Get-KerberoastableAccounts.ps1 -DcRc4Posture Protected` | 7 |
 | `dangerous-ad-permissions.csv` | `Get-DangerousAdPermissions.ps1` | 14 |
-| `correlated-risks.csv` | `Get-CorrelatedRisks.ps1 -TotalEnabledAccounts 36` (reads the first four files) | 17 |
+| `correlated-risks.csv` | `Get-CorrelatedRisks.ps1` on the first four files, `-TotalEnabledAccounts 36` (full command below) | 19 |
+
+From the root of the clone:
+
+```powershell
+.\scripts\powershell\Get-CorrelatedRisks.ps1 -InactiveCsv .\outputs\sample-results\inactive-users.csv -PrivilegedCsv .\outputs\sample-results\privileged-users.csv -PneCsv .\outputs\sample-results\password-never-expires.csv -KerberoastableCsv .\outputs\sample-results\kerberoastable-accounts.csv -TotalEnabledAccounts 36 -OutputPath .\outputs\sample-results\correlated-risks.csv
+```
 
 `privileged-users.csv` and `correlated-risks.csv` were regenerated on 2026-11-29 and
 are identical to the 2026-11-28 run. That is a result in itself: the extended seed
@@ -52,12 +59,27 @@ One empty value is expected rather than missing: `ptaylor` has no `PasswordLastS
 because the account is flagged to change its password at next logon, which sets
 `pwdLastSet` to `0`.
 
-In `kerberoastable-accounts.csv`, `svc-default` has an empty
-`SupportedEncryptionTypesRaw`: the attribute is absent on that account, which the
-script reports as `NotConfigured`. `svc-mixed` (`RC4+AES`) is graded Medium as a
-conservative call. Whether the KDC still issues an RC4 ticket for that configuration
-by a client that requests RC4 only has not been tested yet (point 5b of the script's
-Validation status); a standard client was issued AES256.
+`kerberoastable-accounts.csv` was regenerated on 2027-01-02 with
+`-DcRc4Posture Protected` (posture checked on the lab DC on 2026-12-12: build
+20348.5873, no `DefaultDomainSupportedEncTypes`, no KDCSVC 205). It holds seven rows:
+the five of 2026-11-29 plus `svc-rc4aes` (`0x24`) and `svc-nocipher` (`0x20` alone),
+added by the seed on 2026-12-12. These two accounts appear in this file only - the
+other reports predate them, and the 36 enabled accounts counted for the correlation
+are those of 2026-11-29. `svc-default` has an empty `SupportedEncryptionTypesRaw`:
+the attribute is absent, reported as `NotConfigured`. Under `Protected`,
+`svc-default`, `svc-mixed` (`RC4+AES`) and `svc-nocipher` (`NoTicketCipher`) read
+`Low` / `NotExposed` / `DcPosture:Protected`: measured from a client restricted to
+RC4 (2026-12-29), `svc-mixed` was issued an AES256 ticket and the two others were
+refused (KDCSVC 203). `svc-rc4aes` reads `Medium`: its ticket is RC4 whatever the
+client. `Rc4Basis` says, row by row, whether the grade comes from the attribute or
+from the declared posture.
+
+`correlated-risks.csv` was recomputed on 2027-01-02 from the four sample files,
+with `-TotalEnabledAccounts 36` as before: 19 rows (4 Critical, 0 High, 3 Medium,
+9 Low, 3 Info). Against the 17-row file, exactly six lines differ: `svc-rc4aes`
+(Medium, R6) and `svc-nocipher` (Low, R7) are new; `svc-default` and `svc-mixed` move
+from Medium / R6 / `RC4Exposed` to Low / R7 / `AESOnly`. Every other row is
+unchanged.
 
 In `privileged-users.csv`, `MembershipPaths` lists every path by which the account
 reaches the group (`Direct`, or `via` the intermediate groups) and `PathCount`
