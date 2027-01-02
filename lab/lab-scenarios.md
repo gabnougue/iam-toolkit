@@ -624,20 +624,29 @@ which case treat as a never-used-after-reset finding.
 
 ## Scenario 15 — Kerberoasting Exposure Graded by Encryption Type
 
-**Personas**: `svc-web`, `svc-mixed`, `svc-default`, `svc-modern` (all OU=Service
-Accounts, no privileged group), alongside `svc-backup` from Scenario 3.
+**Personas**: `svc-web`, `svc-mixed`, `svc-default`, `svc-modern`, `svc-rc4aes`,
+`svc-nocipher` (all OU=Service Accounts, no privileged group), alongside `svc-backup`
+from Scenario 3. `svc-rc4aes` and `svc-nocipher` were added by the seed of
+December 2026.
 
 **Configuration in the lab**: each account carries one SPN in `lab.local` and a
 different `msDS-SupportedEncryptionTypes` value, so that every branch of the
 decoding and severity grading in `Get-KerberoastableAccounts.ps1` is exercised:
 
-| Account       | SPN                                   | Encryption types           | Expected severity / EncryptionType |
-|---------------|---------------------------------------|----------------------------|------------------------------------|
-| `svc-backup`  | `MSSQLSvc/bkp-sql01.lab.local:1433`   | `0x04` — RC4 only          | Critical / `RC4` (Domain Admins)   |
-| `svc-web`     | `HTTP/intranet.lab.local`             | `0x04` — RC4 only          | Medium / `RC4`                     |
-| `svc-mixed`   | `MSSQLSvc/app-sql01.lab.local:1433`   | `0x1C` — RC4 + AES         | Medium / `RC4+AES`                 |
-| `svc-default` | `HTTP/legacy-app.lab.local`           | attribute absent           | Medium / `NotConfigured`           |
-| `svc-modern`  | `HTTP/portal.lab.local`               | `0x18` — AES only          | Low / `AES`                        |
+| Account        | SPN                                   | Encryption types                | EncryptionType   | Severity, default posture (Unknown) | Severity, `-DcRc4Posture Protected` |
+|----------------|---------------------------------------|---------------------------------|------------------|-------------------------------------|-------------------------------------|
+| `svc-backup`   | `MSSQLSvc/bkp-sql01.lab.local:1433`   | `0x04` — RC4 only               | `RC4`            | Critical (Domain Admins)            | Critical                            |
+| `svc-web`      | `HTTP/intranet.lab.local`             | `0x04` — RC4 only               | `RC4`            | Medium                              | Medium                              |
+| `svc-rc4aes`   | `HTTP/keytab-app.lab.local`           | `0x24` — RC4 + AES session keys | `RC4`            | Medium                              | Medium                              |
+| `svc-mixed`    | `MSSQLSvc/app-sql01.lab.local:1433`   | `0x1C` — RC4 + AES              | `RC4+AES`        | Medium                              | **Low**                             |
+| `svc-nocipher` | `HTTP/session-only.lab.local`         | `0x20` — session-key bit only   | `NoTicketCipher` | Medium                              | **Low**                             |
+| `svc-default`  | `HTTP/legacy-app.lab.local`           | attribute absent                | `NotConfigured`  | Medium                              | **Low**                             |
+| `svc-modern`   | `HTTP/portal.lab.local`               | `0x18` — AES only               | `AES`            | Low                                 | Low                                 |
+
+`Rc4Basis` is `Attribute` for the four accounts graded on their attribute alone, and
+`DcPosture:<posture>` for `svc-mixed`, `svc-nocipher` and `svc-default`, whose grade
+follows the DC posture (measured on lab.local, 2 January 2027, under the three
+postures).
 
 The seed writes these attributes and nothing else: it requests no ticket and runs no
 attack. The SPN host names do not need to exist — an SPN is a string the KDC maps to
@@ -655,9 +664,12 @@ sets how long that takes — hours for RC4, far longer for AES, unless the passw
 weak. Without privilege, a cracked password yields only what the service account can
 reach (typically the application's data), hence Medium / Low rather than Critical.
 
-**Detection**: `Get-KerberoastableAccounts.ps1` — the four rows above, below
-`svc-backup`. Inside the Medium tier the password age is uniform in the lab, so the
-order falls to `SamAccountName`: `svc-default`, `svc-mixed`, `svc-web`.
+**Detection**: `Get-KerberoastableAccounts.ps1` — the six rows above, below
+`svc-backup`. Inside a tier the oldest password comes first, then `SamAccountName`:
+under the default posture, `svc-default`, `svc-mixed`, `svc-web` (27 November) then
+`svc-nocipher`, `svc-rc4aes` (12 December) in the Medium tier; under `Protected`,
+`svc-web`, `svc-rc4aes` in Medium and `svc-default`, `svc-mixed`, `svc-modern`,
+`svc-nocipher` in Low.
 
 **Ticket types observed** (27-Nov-2026, defensive check: service tickets requested
 with `klist get` from a standard Windows client on the DC, cross-checked against the
@@ -671,17 +683,41 @@ with `klist get` from a standard Windows client on the DC, cross-checked against
 | `svc-default` | absent                          | AES256 (`0x12`)      |
 | `svc-modern`  | `0x18`                          | AES256 (`0x12`)      |
 
-The script's grading is unchanged by these results, deliberately.
+**Client restricted to RC4** (29 December 2026, point 5b of the script's Validation
+status; session runbook [sessions/2026-12-rc4-5b.md](sessions/2026-12-rc4-5b.md)).
+Member server `SRV01` (20348.6019) with the local policy *Configure encryption types
+allowed for Kerberos* set to RC4 only, tickets requested by an unprivileged account,
+KDC `DC01` at 20348.5873 with no `DefaultDomainSupportedEncTypes`:
 
-- `svc-mixed` is the fixture for point 5b of the script's Validation status. It
-  received AES256 because a standard client asks for AES first. Whether the KDC still
-  issues RC4 when the client asks for RC4 only (what an attacker would do) has not
-  been tested, so `Medium / RC4+AES` stays a conservative grading.
-- `svc-default` received AES256 from this DC (Windows Server 2022, fully patched).
-  The effective default depends on each DC's `DefaultDomainSupportedEncTypes` value
-  and patch level, so the account stays graded as RC4-exposed.
+| Account        | `msDS-SupportedEncryptionTypes` | Standard client (14 Dec)          | RC4-only client (29 Dec)                  | KDCSVC (System log) |
+|----------------|---------------------------------|-----------------------------------|-------------------------------------------|---------------------|
+| `svc-backup`   | `0x04`                          | RC4                               | RC4                                       | —                   |
+| `svc-web`      | `0x04`                          | RC4                               | RC4                                       | —                   |
+| `svc-rc4aes`   | `0x24`                          | RC4, AES256 session key           | RC4                                       | —                   |
+| `svc-mixed`    | `0x1C`                          | AES256                            | **AES256 ticket, RC4 session key**        | —                   |
+| `svc-modern`   | `0x18`                          | AES256                            | refused (4769 failure `0xE`)              | 208, Error          |
+| `svc-default`  | absent                          | AES256                            | refused (4769 failure `0xE`)              | 203, Error          |
+| `svc-nocipher` | `0x20`                          | AES256                            | refused (4769 failure `0xE`)              | 203, Error          |
+
+What the measurements changed:
+
+- The KDC picks the **ticket** cipher from the service account; the client's list
+  only decides the session key. `svc-mixed` is therefore not RC4-crackable on this
+  KDC, and `0x1C` is graded from the DC posture (Low under `Protected`). `0x24` still
+  gives an RC4 ticket: `svc-rc4aes` stays Medium on its attribute.
+- `0x20` alone is handled like an absent attribute (203, not 208): `NoTicketCipher`
+  is graded exactly like `NotConfigured`.
+- A refusal leaves a failed 4769 with `0xE` only because failure auditing was
+  enabled (the default of a Server 2022 DC audits success only); KDCSVC 203 / 208
+  are logged at level Error by `Microsoft-Windows-Kerberos-Key-Distribution-Center`.
+- With `DefaultDomainSupportedEncTypes` forced to `0x1C` (31 December), `svc-default`
+  was no longer refused but still got an AES256 ticket (RC4 session key); the KDC
+  logged two 205 at level Warning. A value without AES was not tested.
 - For the two RC4-only accounts, every legitimate ticket is `0x17`. An alert on 4769
   with type `0x17` is only discriminating once the account has been moved to AES.
+- Limit: an `RC4+AES` account whose password predates the domain's move to the
+  Windows Server 2008 functional level has no AES key and would get an RC4 ticket;
+  LDAP does not show it.
 
 **Remediation**: same order as Scenario 3 — remove SPNs nothing uses, migrate to a
 gMSA, otherwise set `0x18` and reset the password to a long random value so AES keys
@@ -983,9 +1019,11 @@ this dataset.
 | `ptaylor`          | yes      | —          | —   | — | — | Must-change-at-next-logon — appears alongside the others because Inactive discriminates nothing |
 | `akovach`, `mbianchi`, `ksimon`, `ewright`, `dweber`, `gnakamura`, `msanchez`, `tbrown`, `hwhite`, `bcoo`, `dvp` | yes | — | — | — | — | Baseline users — surface in Inactive only because the column is non-discriminating in this lab |
 | `svc-web`          | yes      | —          | —   | Medium | — | RC4-only SPN, unprivileged (Scenario 15) |
-| `svc-mixed`        | yes      | —          | —   | Medium | — | RC4 + AES SPN — fixture for the 0x1C test (Scenario 15) |
-| `svc-default`      | yes      | —          | —   | Medium | — | SPN, encryption types not configured (Scenario 15) |
+| `svc-mixed`        | yes      | —          | —   | Medium | — | RC4 + AES SPN — fixture for the 0x1C test; Low under `-DcRc4Posture Protected` (Scenario 15) |
+| `svc-default`      | yes      | —          | —   | Medium | — | SPN, encryption types not configured; Low under `Protected` (Scenario 15) |
 | `svc-modern`       | yes      | —          | —   | Low | — | AES-only SPN (Scenario 15) |
+| `svc-rc4aes`       | yes      | —          | —   | Medium | — | SPN, `0x24`: RC4 ticket with AES session keys (Scenario 15) |
+| `svc-nocipher`     | yes      | —          | —   | Medium | — | SPN, `0x20` alone, handled like an absent attribute; Low under `Protected` (Scenario 15) |
 | `svc-sync`         | yes      | —          | —   | — | Critical | DCSync rights on the domain root, no membership (Scenario 16) |
 | `svc-dirsync`      | yes      | —          | —   | — | Medium | `DS-Replication-Get-Changes` only (Scenario 16) |
 | `hd-legacy`        | yes      | —          | —   | — | Critical | `WriteDacl` on AdminSDHolder, propagated by SDProp to 10 groups (Scenario 16) |
@@ -1070,12 +1108,15 @@ Step 10): until then `hd-legacy` appears on AdminSDHolder only.
    the built-in `Guest`. `Guest` must land at the bottom of the sort with both
    `PasswordLastSet` and `PasswordAge` empty — that empty pair is the `pwdLastSet = 0`
    signal, not missing data (Scenario 14).
-6. **`kerberoastable.csv`**: 5 rows, in the order `svc-backup` (Critical / `RC4`),
-   `svc-default` (Medium / `NotConfigured`), `svc-mixed` (Medium / `RC4+AES`),
-   `svc-web` (Medium / `RC4`), `svc-modern` (Low / `AES`). Check
-   `SupportedEncryptionTypesRaw` against Scenario 15 (`4`, empty, `28`, `4`, `24`) —
-   that column is the evidence the decoding is right. If `svc-backup` reads `Medium`,
-   SDProp has not run yet (lab-setup.md, Step 10).
+6. **`kerberoastable.csv`** (default posture, measured 2-Jan-2027): 7 rows, in the
+   order `svc-backup` (Critical / `RC4`), `svc-default` (Medium / `NotConfigured`),
+   `svc-mixed` (Medium / `RC4+AES`), `svc-web` (Medium / `RC4`), `svc-nocipher`
+   (Medium / `NoTicketCipher`), `svc-rc4aes` (Medium / `RC4`), `svc-modern`
+   (Low / `AES`). Check `SupportedEncryptionTypesRaw` against Scenario 15 (`4`,
+   empty, `28`, `4`, `32`, `36`, `24`) — that column is the evidence the decoding is
+   right. With `-DcRc4Posture Protected`, `svc-default`, `svc-mixed` and
+   `svc-nocipher` move to Low. If `svc-backup` reads `Medium`, SDProp has not run yet
+   (lab-setup.md, Step 10).
 7. **`dangerous-acl.csv`** (measured 29-Nov-2026): 14 rows, Critical first.
    `svc-sync` holds two rows on `Domain root` (`DS-Replication-Get-Changes`,
    `DS-Replication-Get-Changes-All`), both Critical with a DCSync reason;

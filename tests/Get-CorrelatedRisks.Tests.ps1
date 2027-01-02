@@ -69,10 +69,13 @@ BeforeAll {
 }
 
 Describe 'Lab sample results (outputs/sample-results/)' {
-    It 'produces the 17 expected rows with the expected rules' {
+    It 'produces the 19 expected rows with the expected rules' {
         $out = Join-Path $TestDrive 'lab.csv'
         $r = Invoke-Sut @{ TotalEnabledAccounts = 36; OutputPath = $out }
-        $r.Rows.Count | Should -Be 17
+        # 19 rows since the kerberoastable sample of 2-Jan-2027 (-DcRc4Posture
+        # Protected, 7 rows): svc-rc4aes and svc-nocipher added, svc-default and
+        # svc-mixed moved from R6 to R7.
+        $r.Rows.Count | Should -Be 19
         $map = @{}
         foreach ($row in $r.Rows) { $map[$row.SamAccountName] = '{0}|{1}' -f $row.Severity, $row.RulesTriggered }
         $map['svc-backup']      | Should -Be 'Critical|R1; R2'
@@ -80,8 +83,8 @@ Describe 'Lab sample results (outputs/sample-results/)' {
         $map['svc-sql']         | Should -Be 'Critical|R2'
         $map['sysadmin-legacy'] | Should -Be 'Critical|R2'
         $map['aceo']            | Should -Be 'Medium|R5'
-        foreach ($s in 'svc-default', 'svc-mixed', 'svc-web') { $map[$s] | Should -Be 'Medium|R6' }
-        $map['svc-modern']      | Should -Be 'Low|R7'
+        foreach ($samR6 in 'svc-web', 'svc-rc4aes') { $map[$samR6] | Should -Be 'Medium|R6' }
+        foreach ($samR7 in 'svc-default', 'svc-mixed', 'svc-modern', 'svc-nocipher') { $map[$samR7] | Should -Be 'Low|R7' }
         foreach ($s in 'alopez', 'ccfo', 'pkim', 'rmills', 'svc-monitor') { $map[$s] | Should -Be 'Low|R8' }
         foreach ($s in 'jadams', 'mlefevre', 'labadmin') { $map[$s] | Should -Be 'Info|R10' }
         # Sample results: 35 inactive rows, 36 enabled user accounts.

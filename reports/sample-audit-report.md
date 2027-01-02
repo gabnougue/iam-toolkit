@@ -27,9 +27,10 @@ appartenances ne les fait apparaître ; c'est l'audit des permissions qui les r�
 
 Le compte d'administration intégré, qui détient l'ensemble des privilèges de la forêt,
 n'est pas dormant. Un rôle de direction porte un privilège d'administration de
-l'annuaire sans besoin opérationnel. Quatre comptes de service sans privilège sont
-exposés au même Kerberoasting, trois d'entre eux avec un chiffrement faible ou non
-configuré. Enfin, cinq comptes sans privilège ont un mot de passe à durée illimitée.
+l'annuaire sans besoin opérationnel. Six comptes de service sans privilège portent un
+SPN et sont exposés au même Kerberoasting ; deux d'entre eux reçoivent un ticket
+chiffré en RC4, le plus rapide à casser. Enfin, cinq comptes sans privilège ont un mot
+de passe à durée illimitée.
 
 Le risque principal tient à deux voies indépendantes vers le contrôle de l'ensemble du
 domaine. La première passe par les comptes de F-01 : la compromission d'un seul des
@@ -53,7 +54,12 @@ d'administration intégré, soit 36 comptes activés, répartis dans 6 unités
 d'organisation ; 13 groupes d'administration interrogés ; pour l'audit des
 permissions, la racine du domaine, AdminSDHolder et ces 13 groupes, soit 15 objets.
 
-**Date d'exécution** : 29 novembre 2026.
+**Date d'exécution** : 29 novembre 2026. Le rapport Kerberoasting et le croisement
+ont été régénérés le 2 janvier 2027, après l'ajout au jeu de test de deux comptes de
+service (`svc-rc4aes`, `svc-nocipher`) et la mesure du comportement du contrôleur face
+à un client qui ne demande que RC4. Ces deux comptes n'apparaissent que dans le
+rapport Kerberoasting : les effectifs ci-dessus et les autres rapports sont ceux du
+29 novembre.
 
 **Outils** : six scripts PowerShell de l'IAM Toolkit.
 
@@ -62,16 +68,29 @@ permissions, la racine du domaine, AdminSDHolder et ces 13 groupes, soit 15 obje
 | `Get-InactiveUsers.ps1` | Comptes activés sans authentification récente ou jamais authentifiés |
 | `Get-PrivilegedUsers.ps1` | Membres directs et imbriqués des groupes d'administration |
 | `Get-PasswordNeverExpires.ps1` | Comptes portant le drapeau `DONT_EXPIRE_PASSWORD` |
-| `Get-KerberoastableAccounts.ps1` | Comptes utilisateurs portant un SPN, avec les types de chiffrement Kerberos qu'ils acceptent |
+| `Get-KerberoastableAccounts.ps1` | Comptes utilisateurs portant un SPN, avec les types de chiffrement Kerberos qu'ils acceptent et leur exposition à RC4, selon l'état déclaré des contrôleurs |
 | `Get-DangerousAdPermissions.ps1` | Permissions dangereuses sur la racine du domaine, AdminSDHolder et les groupes d'administration, y compris ce que SDProp recopie |
 | `Get-CorrelatedRisks.ps1` | Croisement des quatre rapports de comptes selon des règles explicites |
 
 Aucun de ces scripts ne modifie l'annuaire : les cinq scripts de détection lisent des
 attributs LDAP et les descripteurs de sécurité, et produisent des fichiers CSV ;
 `Get-CorrelatedRisks.ps1` ne lit que ces fichiers. L'exposition au Kerberoasting est
-déduite de la configuration des comptes. Elle a été complétée par un contrôle
-défensif, sans cassage : des tickets de service ont été demandés avec le client
-Windows standard, et leur type de chiffrement a été lu (voir section 5).
+déduite de la configuration des comptes et de l'état des contrôleurs. Elle a été
+complétée par un contrôle défensif, sans cassage : des tickets de service ont été
+demandés depuis un serveur membre, avec un client Windows standard puis avec un client
+restreint à RC4, et leur chiffrement a été recoupé avec les événements du contrôleur
+(voir section 5).
+
+La posture RC4 des contrôleurs a été vérifiée le 12 décembre 2026 et déclarée
+protégée (`-DcRc4Posture Protected`). Le domaine ne compte qu'un contrôleur, DC01,
+au build 20348.5873 : cumulative de novembre 2026, postérieure à l'application
+définitive de juillet 2026. Il n'a aucune valeur `DefaultDomainSupportedEncTypes`,
+et aucun événement KDCSVC 205 depuis le dernier démarrage. Son journal Système
+couvre ce démarrage : le plus ancien événement date du 12 novembre 2026. Une
+posture est un état à une date : une mise à jour, un contrôleur ajouté ou une
+valeur forcée la modifie. Elle est à revérifier à chaque audit. Limite : un seul
+contrôleur a été mesuré ; dans un domaine qui en compte plusieurs, chacun doit
+être vérifié, car un seul contrôleur exposé suffit.
 
 Les quatre rapports de comptes sont ensuite croisés sur le `SamAccountName` par
 `Get-CorrelatedRisks.ps1`. Le rapport des permissions n'est pas encore intégré à ce
@@ -89,7 +108,7 @@ des remédiations.
 | F-02 | Droits d'administration du domaine accordés par des permissions | Critique | 3 (dont 1 Moyen) |
 | F-03 | Compte d'administration intégré non dormant | Élevé | 1 |
 | F-04 | Privilège d'administration d'annuaire sur un rôle métier | Moyen | 1 |
-| F-05 | Comptes de service non privilégiés exposés au Kerberoasting | Moyen | 4 (dont 1 Faible) |
+| F-05 | Comptes de service non privilégiés exposés au Kerberoasting | Moyen | 6 (dont 4 Faible) |
 | F-06 | Mot de passe permanent sur des comptes non privilégiés | Faible | 5 |
 
 ## 4. Findings détaillés
@@ -135,8 +154,8 @@ comptes : il porte en plus un nom de principal de service (SPN) et n'accepte que
 chiffrement RC4.
 
 ```csv
-"Severity","SamAccountName","DisplayName","ServicePrincipalName","EncryptionType","SupportedEncryptionTypesRaw","PasswordAge","PasswordLastSet","AdminCount","Enabled","OU","DistinguishedName"
-"Critical","svc-backup","svc-backup","MSSQLSvc/bkp-sql01.lab.local:1433","RC4","4","2","2026-11-27 12:08:02","1","True","OU=Service Accounts,DC=lab,DC=local","CN=svc-backup,OU=Service Accounts,DC=lab,DC=local"
+"Severity","SamAccountName","DisplayName","ServicePrincipalName","EncryptionType","SupportedEncryptionTypesRaw","Rc4Exposure","Rc4Basis","PasswordAge","PasswordLastSet","AdminCount","Enabled","OU","DistinguishedName"
+"Critical","svc-backup","svc-backup","MSSQLSvc/bkp-sql01.lab.local:1433","RC4","4","Exposed","Attribute","36","2026-11-27 12:08:02","1","True","OU=Service Accounts,DC=lab,DC=local","CN=svc-backup,OU=Service Accounts,DC=lab,DC=local"
 ```
 
 Un SPN permet à n'importe quel utilisateur authentifié du domaine de demander au
@@ -170,17 +189,46 @@ compte dans `Backup Operators` par le groupe d'équipe.
 Pour `svc-backup`, sans attendre ces arbitrages : retirer le SPN s'il ne correspond
 plus à un service en exploitation. S'il est utilisé, restreindre le compte à AES
 (`msDS-SupportedEncryptionTypes = 0x18`), puis réinitialiser son mot de passe avec
-une valeur aléatoire d'au moins 25 caractères, ce qui génère ses clés AES. Cette
-bascule rend aussi l'attaque détectable : une fois le compte passé en AES, ses
-tickets légitimes sont chiffrés en AES, et une demande de ticket RC4 à son nom
-devient une anomalie. Le contrôleur refuse alors de délivrer un ticket RC4 : la
-demande apparaît comme un événement 4769 en échec, avec le code `0xE`
-(`KDC_ERR_ETYPE_NOTSUPP`). L'alerte doit porter sur ce code d'échec pour ce compte, en
-plus du type de chiffrement `0x17` (RC4) sur un ticket délivré ; elle suppose que
-l'audit des échecs soit activé sur la sous-catégorie « Opérations de ticket du
-service Kerberos ». L'alerte sur `0x17` n'a de sens qu'après la bascule : avant, elle
-se déclencherait sur chaque accès légitime. Le refus `0xE` n'a pas été mesuré sur le
-lab : aucun client n'y a demandé un ticket RC4 seul (voir section 5).
+une valeur aléatoire d'au moins 25 caractères, ce qui génère ses clés AES.
+
+Cette bascule rend aussi l'attaque détectable. Une fois le compte en AES seul, le
+contrôleur refuse toute demande de ticket limitée à RC4. Quatre signaux sont
+exploitables par le SIEM, tous observés sur le laboratoire :
+
+1. **Événement 4769 en échec, code `0xE`** (`KDC_ERR_ETYPE_NOTSUPP`), dans le
+   journal Sécurité. Il n'existe que si l'audit des échecs est activé sur la
+   sous-catégorie « Opérations de ticket du service Kerberos ». Un contrôleur
+   Windows Server 2022 laissé par défaut n'audite que les succès, et un refus n'y
+   laisse aucun 4769. Recommandation : activer l'audit des échecs sur cette
+   sous-catégorie et sur « Service d'authentification Kerberos », par la stratégie
+   des contrôleurs de domaine.
+2. **Événements KDCSVC 203** (compte sans attribut) **et 208** (compte en AES seul),
+   niveau Erreur, journal Système, source
+   `Microsoft-Windows-Kerberos-Key-Distribution-Center`. Ils relèvent du journal
+   Système et non de la stratégie d'audit : ils devraient donc apparaître même sans
+   l'audit des échecs, et rester le signal disponible dans ce cas. Ce point n'a pas
+   été observé : l'audit des échecs était activé pendant les mesures.
+3. **Événement 4769 réussi dont le champ `ClientAdvertizedEncryptionTypes` ne
+   contient que des types RC4.** Il signale une demande qui cherche à forcer RC4,
+   même quand le contrôleur répond par un ticket AES (cas de `svc-mixed`, F-05).
+   Une alerte sur le seul type de chiffrement du ticket (`0x17`) ne le voit pas.
+   Une application ancienne réellement limitée à RC4 produit le même signal : la
+   première occurrence se qualifie, puis l'application s'exclut nommément.
+4. **Événement KDCSVC 205, niveau Avertissement, sur tout contrôleur.** Il signale
+   qu'une valeur `DefaultDomainSupportedEncTypes` autorisant autre chose qu'AES a
+   été forcée, ce qui rouvre RC4 pour tous les comptes sans attribut. Il est à
+   investiguer systématiquement, avec une gravité qui dépend de la valeur forcée.
+   Mesuré avec `0x1C` : les refus sont levés et la clé de session repasse en RC4,
+   mais le ticket reste AES pour un compte doté de clés AES. Une valeur sans AES
+   n'a pas été testée et doit être traitée comme critique.
+
+L'alerte sur un ticket délivré en `0x17` garde un rôle de garde-fou après la
+bascule, contre un retour de RC4 dans l'attribut. Avant la bascule, elle se
+déclencherait sur chaque accès légitime. Ces signaux ne détectent que les
+tentatives de forcer RC4. Un attaquant qui demande un ticket avec la liste de
+chiffrement standard reçoit un ticket AES, sans aucune trace d'échec. Contre ce cas,
+seule la robustesse du mot de passe protège : d'où la réinitialisation avec une
+valeur aléatoire longue.
 
 **Effort estimé** : de quelques heures pour une désactivation à plusieurs jours
 par compte lorsqu'une dépendance applicative doit être identifiée et testée.
@@ -319,45 +367,57 @@ nécessaire. Sans ce second temps, le droit sera réaccordé par la même voie.
 
 ### F-05 — Comptes de service non privilégiés exposés au Kerberoasting (Moyen)
 
-Quatre comptes de service sans appartenance à un groupe d'administration portent un
-SPN. Ils sont exposés au même mécanisme que `svc-backup` (voir F-01) : n'importe quel
-utilisateur du domaine peut demander leur ticket de service et tenter de casser leur
-mot de passe hors ligne.
+Six comptes de service sans appartenance à un groupe d'administration portent un
+SPN. N'importe quel utilisateur du domaine peut demander leur ticket de service et
+tenter de casser leur mot de passe hors ligne (mécanisme décrit en F-01). Le coût
+de l'attaque dépend du chiffrement du ticket délivré par le contrôleur. Deux
+comptes reçoivent un ticket RC4 et sont classés Moyen. Les quatre autres reçoivent
+un ticket AES, ou un refus, y compris face à un client qui ne demande que RC4 : ils
+sont classés Faible.
 
-| SamAccountName | SPN | Chiffrement accepté | Sévérité |
-|---|---|---|---|
-| `svc-default` | `HTTP/legacy-app.lab.local` | non configuré (attribut absent) | Moyen |
-| `svc-mixed` | `MSSQLSvc/app-sql01.lab.local:1433` | RC4 et AES (`0x1C`) | Moyen |
-| `svc-web` | `HTTP/intranet.lab.local` | RC4 seul (`0x04`) | Moyen |
-| `svc-modern` | `HTTP/portal.lab.local` | AES seul (`0x18`) | Faible |
+| SamAccountName | SPN | Attribut | Client RC4 seul (mesuré) | Sévérité |
+|---|---|---|---|---|
+| `svc-web` | `HTTP/intranet.lab.local` | RC4 seul (`0x04`) | ticket RC4 | Moyen |
+| `svc-rc4aes` | `HTTP/keytab-app.lab.local` | RC4, clés de session AES (`0x24`) | ticket RC4 | Moyen |
+| `svc-mixed` | `MSSQLSvc/app-sql01.lab.local:1433` | RC4 et AES (`0x1C`) | ticket AES256, clé de session RC4 | Faible |
+| `svc-nocipher` | `HTTP/session-only.lab.local` | `0x20` seul | refus (traité comme attribut absent) | Faible |
+| `svc-default` | `HTTP/legacy-app.lab.local` | non configuré | refus | Faible |
+| `svc-modern` | `HTTP/portal.lab.local` | AES seul (`0x18`) | refus | Faible |
 
 ```csv
-"Severity","SamAccountName","DisplayName","ServicePrincipalName","EncryptionType","SupportedEncryptionTypesRaw","PasswordAge","PasswordLastSet","AdminCount","Enabled","OU","DistinguishedName"
-"Medium","svc-default","svc-default","HTTP/legacy-app.lab.local","NotConfigured",,"2","2026-11-27 12:08:03",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-default,OU=Service Accounts,DC=lab,DC=local"
-"Medium","svc-mixed","svc-mixed","MSSQLSvc/app-sql01.lab.local:1433","RC4+AES","28","2","2026-11-27 12:08:03",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-mixed,OU=Service Accounts,DC=lab,DC=local"
-"Medium","svc-web","svc-web","HTTP/intranet.lab.local","RC4","4","2","2026-11-27 12:08:03",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-web,OU=Service Accounts,DC=lab,DC=local"
-"Low","svc-modern","svc-modern","HTTP/portal.lab.local","AES","24","2","2026-11-27 12:08:03",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-modern,OU=Service Accounts,DC=lab,DC=local"
+"Severity","SamAccountName","DisplayName","ServicePrincipalName","EncryptionType","SupportedEncryptionTypesRaw","Rc4Exposure","Rc4Basis","PasswordAge","PasswordLastSet","AdminCount","Enabled","OU","DistinguishedName"
+"Medium","svc-web","svc-web","HTTP/intranet.lab.local","RC4","4","Exposed","Attribute","36","2026-11-27 12:08:03",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-web,OU=Service Accounts,DC=lab,DC=local"
+"Medium","svc-rc4aes","svc-rc4aes","HTTP/keytab-app.lab.local","RC4","36","Exposed","Attribute","21","2026-12-12 15:19:08",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-rc4aes,OU=Service Accounts,DC=lab,DC=local"
+"Low","svc-default","svc-default","HTTP/legacy-app.lab.local","NotConfigured",,"NotExposed","DcPosture:Protected","36","2026-11-27 12:08:03",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-default,OU=Service Accounts,DC=lab,DC=local"
+"Low","svc-mixed","svc-mixed","MSSQLSvc/app-sql01.lab.local:1433","RC4+AES","28","NotExposed","DcPosture:Protected","36","2026-11-27 12:08:03",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-mixed,OU=Service Accounts,DC=lab,DC=local"
+"Low","svc-modern","svc-modern","HTTP/portal.lab.local","AES","24","NotExposed","Attribute","36","2026-11-27 12:08:03",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-modern,OU=Service Accounts,DC=lab,DC=local"
+"Low","svc-nocipher","svc-nocipher","HTTP/session-only.lab.local","NoTicketCipher","32","NotExposed","DcPosture:Protected","21","2026-12-12 15:19:08",,"True","OU=Service Accounts,DC=lab,DC=local","CN=svc-nocipher,OU=Service Accounts,DC=lab,DC=local"
 ```
-
-Le chiffrement accepté fixe le coût de l'attaque :
 
 - **`svc-web`** n'accepte que RC4 : c'est le cas le plus rapide à casser, décrit en
   F-01.
-- **`svc-default`** n'a pas l'attribut renseigné. Le contrôleur applique alors sa
-  valeur par défaut, qui dépend de sa configuration (`DefaultDomainSupportedEncTypes`)
-  et de son niveau de correctifs. C'est le cas le plus fréquent en production. Sur le
-  contrôleur du laboratoire, à jour de ses correctifs, un client standard a reçu un
-  ticket AES256. Le compte reste classé comme exposé à RC4 : ce résultat vaut pour ce
-  contrôleur, pas pour ceux d'un autre domaine (voir section 5).
-- **`svc-mixed`** accepte RC4 et AES : AES a été ajouté, RC4 n'a jamais été retiré, la
-  marque d'une migration inachevée. Un client standard a reçu un ticket AES256. Mais
-  le compte déclare toujours RC4, et un attaquant peut demander un ticket en RC4
-  seulement. Ce cas n'a pas été testé ; le classement en Moyen considère qu'il obtient
-  ce ticket (voir section 5).
-- **`svc-modern`** n'accepte qu'AES. Le ticket reste obtenable, mais la clé est dérivée
-  du mot de passe par 4 096 itérations salées, ce qui ralentit le cassage de plusieurs
-  ordres de grandeur. Seul un mot de passe faible tombe encore, d'où la sévérité
-  faible.
+- **`svc-rc4aes`** porte la valeur `0x24`, documentée pour garder RC4 tout en
+  utilisant des clés de session AES. Le ticket, c'est-à-dire la partie que
+  l'attaquant casse, reste RC4 : mesuré avec un client standard comme avec un
+  client RC4 seul. Ce compte reste kerberoastable sur un domaine entièrement à jour.
+- **`svc-mixed`** accepte RC4 et AES : AES a été ajouté sans que RC4 soit retiré, la
+  marque d'une migration inachevée. Un client qui ne demande que RC4 a reçu un
+  ticket AES256, avec une clé de session RC4 : sur ce contrôleur, le chiffrement du
+  ticket suit le compte de service, et la demande du client ne fixe que la clé de
+  session. Le compte n'est donc pas exposé au cassage RC4 sur ce contrôleur.
+  Retirer RC4 (`0x18`) reste nécessaire pour clore la migration, et pour ne plus
+  dépendre du comportement de chaque contrôleur.
+- **`svc-nocipher`** porte `0x20` seul, un bit de clé de session sans aucun
+  chiffrement de ticket : l'attribut est mal renseigné. Le contrôleur le traite
+  comme absent (ticket AES256 avec un client standard, refus avec un client RC4
+  seul). À corriger en `0x18`.
+- **`svc-default`** n'a pas l'attribut renseigné : le contrôleur applique sa valeur
+  par défaut. Sur ce contrôleur, à jour et sans valeur forcée, c'est AES seul, et un
+  client RC4 seul est refusé. Ce classement repose sur la posture déclarée des
+  contrôleurs (section 2). Sur un contrôleur non à jour, ou dont la valeur par
+  défaut a été forcée, le compte redevient exposé.
+- **`svc-modern`** n'accepte qu'AES et refuse un client RC4 seul. Le ticket AES reste
+  obtenable : seule la robustesse du mot de passe est en jeu.
 
 Sans privilège, un mot de passe cassé donne accès à ce que le service atteint,
 typiquement les données de son application, d'où la sévérité moyenne. Cette
@@ -373,10 +433,11 @@ finding.
    fréquents, et leur retrait supprime l'exposition sans autre effet.
 2. Migrer le service vers un gMSA : le mot de passe aléatoire de 120 caractères,
    renouvelé automatiquement, rend l'attaque sans objet.
-3. À défaut, restreindre le compte à AES (`msDS-SupportedEncryptionTypes = 0x18`),
-   puis réinitialiser le mot de passe avec une valeur aléatoire longue (25 caractères
-   au moins) pour générer les clés AES. Tester l'application avant la bascule : un
-   client ancien qui ne parle que RC4 ne pourra plus s'authentifier.
+3. À défaut, passer `svc-web`, `svc-rc4aes`, `svc-mixed` et `svc-nocipher` à
+   `msDS-SupportedEncryptionTypes = 0x18`, puis réinitialiser le mot de passe avec
+   une valeur aléatoire longue (25 caractères au moins) pour générer les clés AES.
+   Tester l'application avant la bascule : un client ancien qui ne parle que RC4 ne
+   pourra plus s'authentifier.
 
 Pour `svc-modern`, déjà en AES seul, seule la robustesse du mot de passe reste à
 établir : à défaut de gMSA, le réinitialiser avec une valeur aléatoire longue.
@@ -443,16 +504,29 @@ délégation contrainte avec transition de protocole et délégation basée sur 
 ressources sont hors du périmètre de l'outillage actuel. Cette couverture est prévue
 dans une itération ultérieure.
 
-**L'exposition RC4 de `svc-mixed` et `svc-default` n'est que partiellement
-mesurée.** Des tickets de service ont été demandés pour les cinq comptes avec un
-client Windows standard (`klist get`), et leur type de chiffrement a été recoupé avec
-les événements 4769 du contrôleur. `svc-backup` et `svc-web` reçoivent un ticket RC4
-(`0x17`). `svc-mixed`, `svc-default` et `svc-modern` reçoivent un ticket AES256
-(`0x12`). Deux cas restent non testés. D'abord, un client qui ne demande que RC4 :
-c'est ce que ferait un attaquant contre `svc-mixed`, qui déclare toujours RC4.
-Ensuite, d'autres contrôleurs : le traitement de `svc-default` dépend de la
-configuration et du niveau de correctifs de chaque contrôleur, et un seul a été
-observé. Le classement prudent des deux comptes est donc conservé.
+**L'exposition RC4 des comptes de service est mesurée sur un seul contrôleur.** Des
+tickets ont été demandés pour les sept comptes depuis un serveur membre, d'abord
+avec un client Windows standard, puis avec un client restreint à RC4 par la
+stratégie locale. Les résultats ont été recoupés avec les événements 4769 et
+KDCSVC du contrôleur. Le contrôleur est au niveau de la cumulative de novembre
+2026 (20348.5873), le client à celui de décembre 2026 (20348.6019). Les classements
+en Faible de `svc-default`, `svc-mixed` et `svc-nocipher` reposent sur ce
+comportement et sur la posture déclarée (section 2) : sur un contrôleur non à jour
+ou forcé, ils redeviennent exposés. Une valeur `DefaultDomainSupportedEncTypes`
+sans AES n'a pas été testée, car elle s'appliquerait aussi au compte `krbtgt`.
+
+**Un compte `RC4+AES` sans clés AES reste exposé.** Un compte dont le mot de passe
+précède le passage du domaine au niveau fonctionnel Windows Server 2008 n'a pas de
+clé AES : le contrôleur ne peut lui délivrer qu'un ticket RC4, malgré son
+attribut. Ces clés ne sont pas lisibles par LDAP, si bien qu'un tel compte apparaît
+classé Faible. L'âge du mot de passe, exporté par l'outillage, est le seul indice :
+tout compte de service dont le mot de passe précède cette date est à réinitialiser.
+
+**Observation d'hygiène.** Le compte de DC01 porte
+`msDS-SupportedEncryptionTypes = 0x1F`, qui inclut DES. C'est sans effet sur le
+Kerberoasting, puisque le mot de passe machine est aléatoire. La valeur est à
+revoir dans le cadre du retrait de RC4 et de DES, après vérification des
+dépendances.
 
 **La langue de l'annuaire n'est validée qu'en simulation.** Les groupes privilégiés
 sont identifiés par leur SID et non par leur nom, pour que l'audit ne dépende pas de
@@ -482,8 +556,10 @@ réel. Le raisonnement des findings porte sur le drapeau
 .\scripts\powershell\Get-InactiveUsers.ps1 -IncludeNewlyCreated -OutputPath .\outputs\sample-results\inactive-users.csv
 .\scripts\powershell\Get-PrivilegedUsers.ps1 -OutputPath .\outputs\sample-results\privileged-users.csv
 .\scripts\powershell\Get-PasswordNeverExpires.ps1 -OutputPath .\outputs\sample-results\password-never-expires.csv
-.\scripts\powershell\Get-KerberoastableAccounts.ps1 -OutputPath .\outputs\sample-results\kerberoastable-accounts.csv
+# 2 janvier 2027 : posture vérifiée le 12 décembre 2026 (section 2)
+.\scripts\powershell\Get-KerberoastableAccounts.ps1 -DcRc4Posture Protected -OutputPath .\outputs\sample-results\kerberoastable-accounts.csv
 .\scripts\powershell\Get-DangerousAdPermissions.ps1 -OutputPath .\outputs\sample-results\dangerous-ad-permissions.csv
+# 2 janvier 2027 : recalculé sur les quatre fichiers ci-dessus
 .\scripts\powershell\Get-CorrelatedRisks.ps1 -TotalEnabledAccounts 36 -OutputPath .\outputs\sample-results\correlated-risks.csv
 ```
 

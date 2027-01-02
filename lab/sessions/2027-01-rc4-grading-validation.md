@@ -11,7 +11,9 @@ Validates on `lab.local` the decisions of 31-Dec-2026 taken from the RC4 session
   `Protected`) and of `correlated-risks.csv`, which turns the two Kerberoastable
   cases of `tests/Detectors.EmptyResult.Tests.ps1` green.
 
-**Status: written before the session. Every value below is expected, not measured.**
+**Status: run on 2 January 2027 on DC01 (UBR 20348.5873), commit `658f29f`. Every
+expected value was met (blocks "Measured 2-Jan-2027" under each step). One incident
+at step 4: the Mac block was run on the DC (see there).**
 
 Only the DC is needed. SRV01 stays deallocated. `kerb-tester` stays disabled. **No
 update is installed during the session.**
@@ -49,6 +51,8 @@ established on, 12-Dec-2026). If it differs, record it: a later cumulative does 
 weaken the posture (still after July 2026), but the report must quote the build of
 the run. `log -1`: the last commit of `rc4-wip` given in the hand-over message.
 
+**Measured 2-Jan-2027**: `DC01: CurrentBuild.UBR = 20348.5873`; `log -1` = `658f29f`.
+
 ## 1. Seed unchanged, test account disabled (DC)
 
 ```powershell
@@ -63,6 +67,9 @@ $EnabledUsers = @(Get-ADUser -Filter 'Enabled -eq $true').Count
 Expected: `UsersCreated 0`, `UsersUpdated 0`, `UsersExistingUnchanged 40`,
 `KerberosConfigUpdated 0`, `KerberosConfigUnchanged 7`, `AclUpdated 0`,
 `No warnings.`; `kerb-tester enabled: False`; `enabled users: 38`.
+
+**Measured 2-Jan-2027**: no change, 40 unchanged, no warning; `kerb-tester enabled:
+False`; `enabled users: 38`.
 
 ## 2. Kerberoastable report under the three postures (DC)
 
@@ -138,6 +145,11 @@ Compare-Object $ReferenceKerb $CurrentKerb -Property Severity, SamAccountName, E
 Expected: `Reference rows: 5 / current rows: 5`, nothing after `---` (under `Unknown`
 the grades are unchanged; only `Rc4Basis` of svc-mixed moves, and it is not compared).
 
+**Measured 2-Jan-2027**: `Match True` on the 21 lines - svc-mixed and svc-nocipher
+`Low|NotExposed|DcPosture:Protected` under Protected, `Medium|Exposed|DcPosture:<X>`
+otherwise. Console `declared X, effective X (1 DC(s) read from the directory).` for
+the three postures, no warning. Non-regression 5 / 5, nothing after `---`.
+
 ## 3. Correlation (DC)
 
 ```powershell
@@ -174,6 +186,11 @@ Warnings expected: the inactivity criterion ignored (97.4 %, 37 / 38), nothing a
 `Rc4Exposure`. Non-regression: `Reference rows: 17 / current rows: 17`, nothing
 after `---`.
 
+**Measured 2-Jan-2027**: `inactive 37 / privileged 16 / pne 9 / enabled users 38`;
+kerb-unknown 19 rows (4 / 0 / 6 / 6 / 3); kerb-protected 19 rows (4 / 0 / 3 / 9 / 3):
+svc-rc4aes Medium R6 RC4Exposed, svc-default, svc-mixed and svc-nocipher Low R7
+AESOnly. Non-regression 17 / 17, nothing after `---`.
+
 ## 4. Regenerate the samples
 
 On the DC:
@@ -193,11 +210,21 @@ Expected: `sample rows: 7`, nothing after `---`, `BOM: True`. Then copy
 `C:\lab-rc4-validation\` to the Mac (`~/Documents/lab-rc4-validation/`) and
 **deallocate the DC**.
 
-On the Mac, from the root of the clone (pwsh 7). `correlated-risks.csv` is derived
+**Measured 2-Jan-2027**: `sample rows: 7`, nothing after `---`, `BOM: True`.
+
+### ON THE MAC ONLY - never on the DC
+
+**Incident of 2-Jan-2027:** this block was pasted on the DC. The copy failed and the
+DC's clone was left modified; it was reset with `git checkout`. The DC clone is
+read-only by rule: nothing is regenerated in it. The block now stops by itself
+outside pwsh 7 on macOS / Linux.
+
+From the root of the clone on the Mac (pwsh 7). `correlated-risks.csv` is derived
 from the four sample files with `-TotalEnabledAccounts 36`, as on 3-Dec-2026, so the
 published set stays reproducible:
 
 ```powershell
+if ($PSVersionTable.PSEdition -ne 'Core' -or $IsWindows) { throw 'Mac block: run it in pwsh on the Mac, never on the DC.' }
 Copy-Item ~/Documents/lab-rc4-validation/sample/kerberoastable-accounts.csv ./outputs/sample-results/kerberoastable-accounts.csv
 Push-Location ./outputs/sample-results
 ../../scripts/powershell/Get-CorrelatedRisks.ps1 -PrivilegedCsv privileged-users.csv -PneCsv password-never-expires.csv -InactiveCsv inactive-users.csv -KerberoastableCsv kerberoastable-accounts.csv -TotalEnabledAccounts 36 -OutputPath correlated-risks.csv | Out-Null
@@ -235,6 +262,13 @@ $PesterRun = Invoke-Pester -Configuration $PesterConfig
 Expected: `Passed 175 Failed 0` - the two Kerberoastable cases of
 `Detectors.EmptyResult` compare against the header of the regenerated sample, which
 now carries `Rc4Exposure` and `Rc4Basis`.
+
+**Measured 2-Jan-2027, on the Mac**: the sample file copied from the DC (transcript
+and file kept in `~/Documents/lab-rc4-validation/`); correlation `19 account(s)
+listed (4 Critical, 0 High, 3 Medium, 9 Low, 3 Info)`, `rows: 19`, exactly the six
+expected lines after `---`. Pester, after the sample and report update: `Passed 175
+Failed 0` (the sample test of `Get-CorrelatedRisks.Tests.ps1` updated from 17 to 19
+rows).
 
 ---
 

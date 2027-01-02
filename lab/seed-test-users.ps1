@@ -113,15 +113,19 @@
         svc-default   none           attribute absent               Medium   / NotConfigured
         svc-modern    none           0x18 (AES128 + AES256)         Low      / AES
 
-      With -DcRc4Posture Protected, svc-default alone moves to Low (NotExposed,
-      DcPosture:Protected); every other row is graded from its attribute.
+      With -DcRc4Posture Protected, svc-default, svc-mixed and svc-nocipher move to
+      Low (NotExposed, DcPosture:Protected); the four other rows are graded from
+      their attribute. Measured on lab.local, 2-Jan-2027 (three postures, 21 rows
+      as expected).
 
-      svc-mixed is the fixture for point 5b of the audit script's Validation status
-      (does a 0x1C account still yield an RC4 ticket to a client that advertises
-      RC4 only?). svc-rc4aes carries the value KB5073381 suggests for a keytab that
-      only holds RC4 keys (0x24): RC4 ticket, AES session key. svc-nocipher carries
-      a non-zero value with no ticket cipher bit, whose treatment by the KDC is not
-      documented - the lab measures it. svc-backup only reads Critical once SDProp
+      svc-mixed is the fixture for point 5b of the audit script's Validation status.
+      Measured 29-Dec-2026: a client that advertises RC4 only gets an AES256 ticket
+      (RC4 session key) for this 0x1C account. svc-rc4aes carries the value
+      KB5073381 suggests for a keytab that only holds RC4 keys (0x24): RC4 ticket
+      (measured), AES session key with a standard client. svc-nocipher carries a
+      non-zero value with no ticket cipher bit, not documented by Microsoft:
+      measured as handled like an absent attribute (KDCSVC 203 for an RC4-only
+      client, AES256 ticket for a standard one). svc-backup only reads Critical once SDProp
       has set adminCount = 1 (lab-setup.md, Step 10).
 
       How the SPN is set: by writing the servicePrincipalName attribute directly
@@ -653,7 +657,8 @@ $users = @(
     @{ Sam='svc-modern';      Name='svc-modern';         OU='Service Accounts'; Description="$marker SPN, AES only, unprivileged (expected Low / AES)";               ServicePrincipalNames=@('HTTP/portal.lab.local');            SupportedEncryptionTypes=$ENCTYPES_AES_ONLY }
     @{ Sam='svc-mixed';       Name='svc-mixed';          OU='Service Accounts'; Description="$marker SPN, RC4 + AES (0x1C), unprivileged (expected Medium / RC4+AES)"; ServicePrincipalNames=@('MSSQLSvc/app-sql01.lab.local:1433'); SupportedEncryptionTypes=$ENCTYPES_RC4_AES }
     @{ Sam='svc-default';     Name='svc-default';        OU='Service Accounts'; Description="$marker SPN, enc. types attribute absent (expected Medium / NotConfigured)"; ServicePrincipalNames=@('HTTP/legacy-app.lab.local');       SupportedEncryptionTypes=$null }
-    # VERIFY-ON-FIRST-RUN: the two fixtures below have never been written to a DC.
+    # The two fixtures below: first written on lab.local 12-Dec-2026 (run 1: 2
+    # created, KerberosConfigUpdated 2; run 2: 0 / 0); unchanged on 2-Jan-2027.
     @{ Sam='svc-rc4aes';      Name='svc-rc4aes';         OU='Service Accounts'; Description="$marker SPN, RC4 + AES session key (0x24), unprivileged (expected Medium / RC4)"; ServicePrincipalNames=@('HTTP/keytab-app.lab.local');    SupportedEncryptionTypes=$ENCTYPES_RC4_AESSK }
     @{ Sam='svc-nocipher';    Name='svc-nocipher';       OU='Service Accounts'; Description="$marker SPN, 0x20 alone - no ticket cipher bit, unprivileged (expected Medium / NoTicketCipher)"; ServicePrincipalNames=@('HTTP/session-only.lab.local'); SupportedEncryptionTypes=$ENCTYPES_SK_ONLY }
 

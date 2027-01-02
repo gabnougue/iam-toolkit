@@ -182,8 +182,11 @@
       RC4Exposed with a warning. A row whose Rc4Exposure is empty or
       unrecognised falls back on its EncryptionType the same way, with a
       warning naming the account.
-      VERIFY-ON-FIRST-RUN: Rc4Exposure read from a CSV written on lab.local
-      (session lab/sessions/2026-12-rc4-5b.md); Pester tests only so far.
+      Measured on lab.local (Windows PowerShell 5.1): Rc4Exposure read from the
+      reports of the three postures, 12/14-Dec-2026 and 2-Jan-2027 - kerb-unknown
+      19 rows (4 Critical / 0 / 6 Medium / 6 Low / 3 Info), kerb-protected 19 rows
+      (4 / 0 / 3 / 9 / 3: svc-default, svc-mixed and svc-nocipher R7 AESOnly);
+      the 29-Nov sample without the column: 17 rows, the warning above once.
 
     Missing file versus zero findings:
       The four detection scripts always write their CSV; with no finding it holds

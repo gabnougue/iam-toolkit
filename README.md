@@ -36,7 +36,7 @@ English.
 | `Get-InactiveUsers.ps1` | Enabled accounts with no recent logon activity |
 | `Get-PrivilegedUsers.ps1` | Members (direct and nested) of sensitive AD groups |
 | `Get-PasswordNeverExpires.ps1` | Accounts flagged with `PasswordNeverExpires` |
-| `Get-KerberoastableAccounts.ps1` | User accounts carrying an SPN (Kerberoasting exposure), graded by privilege and RC4 exposure - the account's encryption types, and for accounts without them the DCs' RC4 posture after CVE-2026-20833 (`-DcRc4Posture`) |
+| `Get-KerberoastableAccounts.ps1` | User accounts carrying an SPN (Kerberoasting exposure), graded by privilege and RC4 exposure. RC4-only attributes (`0x04`, `0x24`) are exposed on their own; accounts without the attribute, with RC4 + AES (`0x1C`) or with a session-key bit only (`0x20`) are graded from the DCs' RC4 posture after CVE-2026-20833 (`-DcRc4Posture`, established by the auditor), as measured from an RC4-only client on the lab |
 | `Get-DangerousAdPermissions.ps1` | Domain Admin-equivalent rights granted by ACLs rather than membership: DCSync, `WriteDacl` / `WriteOwner` / full control, write on `member` and Self-Membership, reset password, unexpected owners - on the domain root, AdminSDHolder and the 13 audited groups, with what SDProp copied from AdminSDHolder told apart |
 | `Get-CorrelatedRisks.ps1` | Reads the first four CSVs above (no directory access) and lists the accounts whose findings combine into a compromise path, graded by explicit rules (R1-R10) with their justification - no numeric score |
 
@@ -142,6 +142,13 @@ iam-toolkit/
     Only the replication rights and `WriteDacl` are exercised by the lab; the
     other rules are covered by unit tests. Tagged `v1.4.0`; the matching finding
     (F-02) is in the sample report since `v1.4.1`.
+  - *Delivered:* RC4 after CVE-2026-20833 in `Get-KerberoastableAccounts.ps1` —
+    DC posture (`-DcRc4Posture`), `Rc4Exposure` / `Rc4Basis` columns, read by
+    `Get-CorrelatedRisks.ps1`. What the DC issues to a client restricted to RC4
+    was measured on 29 and 31 December 2026 from a member server (RC4 ticket for
+    `0x04` / `0x24`, AES ticket for `0x1C`, refusals with 4769 `0xE` and KDCSVC
+    203 / 208); the grading built on it was validated on 2 January 2027. Findings
+    F-01 (detection) and F-05 of the sample report updated. Tagged `v1.6.0`.
   - *Next:* ACL detector v2 — effective rights through `tokenGroups` (rights
     combined across several groups, with the origin of each) and write access to
     `msDS-KeyCredentialLink` (shadow credentials); then its report fed into

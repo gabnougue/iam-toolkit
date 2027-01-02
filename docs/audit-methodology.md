@@ -88,6 +88,24 @@ configuration, et l'attaquant choisit le contrôleur qu'il interroge : **un seul
 contrôleur exposé suffit**. Cette dernière règle découle du fonctionnement du KDC ;
 Microsoft ne l'écrit pas en une phrase.
 
+Deux autres valeurs de l'attribut relèvent aussi de l'état des contrôleurs, d'après
+les mesures faites sur le laboratoire en décembre 2026, avec un client restreint à
+RC4 :
+
+- `0x1C` (RC4 et AES) : le client a reçu un ticket AES256, avec une clé de session
+  RC4. Le contrôleur choisit le chiffrement du ticket d'après le compte de service ;
+  la demande du client ne fixe que la clé de session.
+- `0x20` seul (bit de clé de session, sans chiffrement de ticket) : le contrôleur l'a
+  traité comme un attribut absent.
+
+Les valeurs qui autorisent RC4 sans AES (`0x04`, `0x24`) ont donné un ticket RC4 :
+elles restent classées exposées d'après leur seul attribut. Ces mesures portent sur
+un contrôleur au niveau de novembre 2026 ; c'est pourquoi `0x1C` et `0x20` suivent la
+posture déclarée au lieu d'être classés d'après l'attribut. Un compte `RC4+AES` dont
+le mot de passe précède le passage au niveau fonctionnel Windows Server 2008 n'a pas
+de clé AES et reçoit un ticket RC4 : LDAP ne permet pas de le voir, l'âge du mot de
+passe est le seul indice.
+
 `Get-KerberoastableAccounts.ps1` ne lit que l'annuaire, sans privilège. Il lit le
 système d'exploitation de chaque contrôleur, RODC compris, et en déduit seulement
 une exposition certaine : système absent de la liste « Applies To » du KB, ou
@@ -130,18 +148,28 @@ Learn « Detect and remediate RC4 usage in Kerberos ».
 valeur `DefaultDomainSupportedEncTypes` explicite qui autorise autre chose
 qu'AES-SHA1. Il est journalisé au démarrage du service KDC.
 
-- Sa présence depuis le dernier démarrage prouve l'exposition.
+- Sa présence depuis le dernier démarrage prouve l'exposition. Mesuré sur le
+  laboratoire : niveau Avertissement, source
+  `Microsoft-Windows-Kerberos-Key-Distribution-Center`.
 - **Son absence ne prouve rien** : le journal a pu tourner depuis ce démarrage, et
   un contrôleur jamais mis à jour ne le journalise pas.
 - Droits et dépendances : membre de *Event Log Readers* ou administrateur, règles
   de pare-feu de gestion à distance du journal, ou WinRM.
 
 Le même journal porte les refus : 203 (client RC4 seul, compte sans attribut), 208
-(client RC4 seul, compte AES seul), 204 / 209 (compte sans clé AES). Leur collecte
-par le SIEM, à côté des 4769 du journal Sécurité, fait partie des recommandations.
+(client RC4 seul, compte AES seul), 204 / 209 (compte sans clé AES). 203 et 208 ont
+été mesurés au niveau Erreur. Un refus laisse aussi un 4769 en échec, code `0xE`,
+dans le journal Sécurité, mais seulement si l'audit des échecs est activé sur
+« Opérations de ticket du service Kerberos » : un contrôleur Windows Server 2022
+laissé par défaut n'audite que les succès. La collecte de ces événements par le SIEM
+fait partie des recommandations.
 
 **Contrôleur injoignable.** Un contrôleur qui n'a pas pu être vérifié rend l'état
 global inconnu : la déclaration reste `Unknown`, et le rapport le dit.
+
+**Une posture est un état à une date.** Une mise à jour, un contrôleur ajouté ou une
+valeur forcée la modifie. Le rapport indique la date de la vérification, et la
+posture est revérifiée à chaque audit.
 
 La colonne `Rc4Basis` du rapport indique, pour chaque compte, si le classement
 vient de son attribut (`Attribute`) ou de l'état déclaré des contrôleurs

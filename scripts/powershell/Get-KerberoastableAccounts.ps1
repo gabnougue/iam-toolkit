@@ -361,11 +361,17 @@
            the lab DC (12-Dec-2026), Covered, no warning. The RODC clause
            (PARTIAL_SECRETS_ACCOUNT) and the other builds cannot be exercised on
            the lab (single writable DC, Server 2022).
-      Not yet verified - VERIFY-ON-FIRST-RUN:
-        7. Rc4Exposure / Rc4Basis on the seeded fixtures under the three
+      Verified on 2-Jan-2027 (lab/sessions/2027-01-rc4-grading-validation.md;
+      DC01 20348.5873, Windows PowerShell 5.1):
+        7. Rc4Exposure / Rc4Basis on the seven seeded fixtures under the three
            postures, with RC4+AES and NoTicketCipher graded from the posture
-           (decision of 31-Dec-2026). The previous grading (both on their
-           attribute) was measured on 12/14-Dec-2026, exactly as expected.
+           (decision of 31-Dec-2026): 21 rows as expected. svc-mixed and
+           svc-nocipher read Medium / Exposed / DcPosture:<X> under Unknown and
+           Exposed, Low / NotExposed / DcPosture:Protected under Protected.
+           Console "declared X, effective X (1 DC(s) read from the directory)",
+           no warning. The five historical rows unchanged against the 29-Nov
+           sample. The sample outputs/sample-results/kerberoastable-accounts.csv
+           is the Protected report of that run.
       Covered by Pester (tests/Get-KerberoastableAccounts.Tests.ps1, pwsh 7):
       the decoding of every mask listed above, the OS assessment, the posture
       resolution and the grading.
@@ -708,10 +714,9 @@ function Invoke-Main {
         $rawEnc   = $u.$ENCTYPES_ATTR
         $encLabel = ConvertTo-EncryptionTypeLabel -RawValue $rawEnc
 
-        # VERIFY-ON-FIRST-RUN: point 7 of the Validation status - RC4+AES (0x1C)
-        # and NoTicketCipher (0x20) now graded from the DC posture, like
-        # NotConfigured (decision of 31-Dec-2026, after the 5b measurements); 0x24
-        # stays Exposed on its attribute (RC4 ticket measured).
+        # Point 7 of the Validation status, verified on lab.local 2-Jan-2027:
+        # RC4+AES (0x1C) and NoTicketCipher (0x20) graded from the DC posture, like
+        # NotConfigured; 0x24 stays Exposed on its attribute (RC4 ticket measured).
         $rc4 = Get-Rc4Exposure -EncryptionType $encLabel -DcPosture $posture.Effective
         $privileged = ($u.adminCount -eq 1)
         $severity   = Get-KerberoastSeverity -Privileged $privileged -Rc4Exposed ($rc4.Exposure -eq 'Exposed')

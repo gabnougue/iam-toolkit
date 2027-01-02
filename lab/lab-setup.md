@@ -476,20 +476,27 @@ mkdir C:\iam-toolkit\outputs -Force
 .\scripts\powershell\Get-KerberoastableAccounts.ps1 -OutputPath .\outputs\kerberoastable.csv
 .\scripts\powershell\Get-DangerousAdPermissions.ps1   -OutputPath .\outputs\dangerous-acl.csv
 
-# Sanity checks - measured on the rebuilt lab, 29 November 2026, with the extended
-# seed (38 seeded users, 35 of them enabled).
-(Import-Csv .\outputs\inactive.csv).Count         # expect 35 — every enabled seeded account. See NOTE below.
+# Sanity checks - seed of December 2026 (40 seeded users, 37 of them enabled).
+# Measured on the rebuilt lab: inactive, privileged, pne and kerberoastable on
+# 12 December 2026 and 2 January 2027; dangerous-acl on 29 November 2026.
+(Import-Csv .\outputs\inactive.csv).Count         # expect 37 — every enabled seeded account. See NOTE below.
 (Import-Csv .\outputs\privileged.csv).Count       # expect 16
 (Import-Csv .\outputs\pne.csv).Count              # expect 9
-(Import-Csv .\outputs\kerberoastable.csv).Count   # expect 7 (expected, not yet measured - 5 measured before svc-rc4aes / svc-nocipher) - svc-backup Critical once SDProp has run (Step 10)
+(Import-Csv .\outputs\kerberoastable.csv).Count   # expect 7 (measured 12-Dec-2026 and 2-Jan-2027) - svc-backup Critical once SDProp has run (Step 10)
 (Import-Csv .\outputs\dangerous-acl.csv).Count    # expect 14 - 13 Critical, 1 Medium, once SDProp has run (Step 10)
 ```
 
 The seed of December 2026 adds two Kerberoasting fixtures, `svc-rc4aes` (0x24) and
-`svc-nocipher` (0x20 alone), for the RC4 measurements of Step 13. Expected, not yet
-measured: `inactive.csv` 37 rows (40 seeded users, 37 enabled), `kerberoastable.csv`
-7 rows, `Get-CorrelatedRisks.ps1` 19 rows (the two new accounts read Medium R6). The
-counts above are those of 29 November 2026.
+`svc-nocipher` (0x20 alone), for the RC4 measurements of Step 13. Measured on
+12 December 2026 and 2 January 2027: `inactive.csv` 37 rows (40 seeded users, 37
+enabled, plus `labadmin`: 38 enabled accounts), `privileged.csv` 16, `pne.csv` 9,
+`kerberoastable.csv` 7 - the values of the block above. `Get-CorrelatedRisks.ps1`
+with `-TotalEnabledAccounts 38`: 19 rows under the default posture (4 Critical,
+0 High, 6 Medium, 6 Low, 3 Info - the two new accounts read Medium R6), 19 rows with
+the Kerberoastable report of
+`-DcRc4Posture Protected` (4 / 0 / 3 / 9 / 3 - `svc-default`, `svc-mixed` and
+`svc-nocipher` read Low R7). On 29 November 2026, with the seed of that date (38
+users, 35 enabled), `inactive.csv` read 35 and `kerberoastable.csv` 5.
 
 Compared with the 27 November 2026 run (35-user seed), `inactive.csv` gains
 `svc-sync`, `svc-dirsync` and `hd-legacy`: 35 rows instead of 32. The privileged,
@@ -512,7 +519,7 @@ once the seeded accounts are 90 days old (around 25 February 2027 for a lab seed
 `-IncludeNewlyCreated -SearchBase "OU=Disabled Users,DC=lab,DC=local"`: the three
 accounts of that OU are disabled, and the lab has no managed service account.
 
-**NOTE on `inactive.csv = 35`.** Because `lastLogonTimestamp` cannot be backdated via
+**NOTE on `inactive.csv = 37`.** Because `lastLogonTimestamp` cannot be backdated via
 LDAP (it is owned by the SAM) and every seeded account has `whenCreated = today`, the
 inactivity column matches the entire enabled surface in the lab. This is a symptom of
 a non-discriminating criterion, not of a dormant estate — see the calibration note in
