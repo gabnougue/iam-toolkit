@@ -559,7 +559,7 @@ réel. Le raisonnement des findings porte sur le drapeau
 # 2 janvier 2027 : posture vérifiée le 12 décembre 2026 (section 2)
 .\scripts\powershell\Get-KerberoastableAccounts.ps1 -DcRc4Posture Protected -OutputPath .\outputs\sample-results\kerberoastable-accounts.csv
 .\scripts\powershell\Get-DangerousAdPermissions.ps1 -OutputPath .\outputs\sample-results\dangerous-ad-permissions.csv
-# 2 janvier 2027 : recalculé sur les quatre fichiers ci-dessus
+# 2 janvier 2027 : recalculé sur les quatre rapports de comptes (ni les permissions, ni l'annuaire)
 .\scripts\powershell\Get-CorrelatedRisks.ps1 -TotalEnabledAccounts 36 -OutputPath .\outputs\sample-results\correlated-risks.csv
 ```
 
